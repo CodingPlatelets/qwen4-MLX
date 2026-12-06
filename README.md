@@ -2,16 +2,17 @@
 
 在 Apple Silicon 上用源码版 MLX 和 MLX-VLM 运行 Qwen4-35B-A3B-FP8。仓库提供 HF FP8 权重转换、MTP 和 prefix-cache 服务、Instruments 性能采集，以及显式选择的 Xcode Metal 回放。
 
+仓库包含完整的 [MLX](mlx/) 和 [MLX-VLM](mlx-vlm/) 源码。Qwen4 的 MTP 调度和 decode 融合已应用到 MLX-VLM。Apple 构建用到的 CMake 依赖位于 [third_party](third_party/)。
+
 ## 构建
 
 需要 Apple Silicon Mac、macOS 27、带 Metal 工具链的 Xcode、Git、CMake、Ninja 和 uv。以下命令从仓库根目录执行。
 
 ```sh
-./bootstrap-sources.sh
 ./chatgpt/build.sh
 ```
 
-第一条命令检出固定版本的公开上游源码并应用本仓库的 Qwen4 补丁。第二条命令创建三个独立 uv 环境并构建本机 Metal 扩展。源码版本、补丁及上游许可证见 [开源声明](NOTICE.md)。
+脚本创建三个独立的 uv 环境，并从本仓库构建 MLX Python 扩展和 Metal kernel。CMake 禁止下载源码。首次运行时，uv 可以安装 CPython 和 Python 依赖，Xcode 提供系统 SDK 和 Metal 工具链。源码版本和许可证见 [开源声明](NOTICE.md)。
 
 ## 转换并启动
 
@@ -38,4 +39,4 @@
 
 默认生成热请求的轻量 Instruments `.trace` 和 MTP 指标。加 `--include-prefill` 录制完整冷、热请求，加 `--perfetto` 导出 Perfetto。加 `--gputrace` 生成含 GPU buffer 的 Xcode 回放包。详见 [运行和采集说明](chatgpt/README.md)。
 
-主模型、MTP 权重、回放包、性能录制、本机编译产物和测试图文素材均在使用者机器上生成或准备。仓库提供源码、补丁、固定版本和配置。项目使用 [MIT License](LICENSE)，外部模型和用例分别适用各自的上游许可证。 [第三方开源声明](NOTICE.md)
+主模型、MTP 权重、回放包、性能录制、本机编译产物和测试图文素材均在使用者机器上生成或准备。项目使用 [MIT License](LICENSE)，依赖、外部模型和用例分别适用各自的上游许可证。 [第三方开源声明](NOTICE.md)

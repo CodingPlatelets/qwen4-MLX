@@ -1,2 +1,0 @@
-# Unified diff context uses a leading space even on blank lines.
-*.patch -whitespace

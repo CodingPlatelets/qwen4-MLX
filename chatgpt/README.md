@@ -2,7 +2,7 @@
 
 `qwen4/mlx`、`qwen4/mlx-vlm` 和 `qwen4/chatgpt` 分别有一个 uv 管理的 `.venv`，使用 uv 安装在 `qwen4/.python` 的 CPython。服务使用 `mlx-vlm/.venv`，性能测试和 trace 分析使用 `chatgpt/.venv`。已转换的主权重和 MTP 权重分别位于 `ai/models/qwen4-35b-a3b` 和 `ai/models/qwen4-35b-a3b-mtp`。
 
-先按 [仓库根目录说明](../README.md) 准备源码和 HF 权重。在仓库根目录运行以下命令。
+先按 [仓库根目录说明](../README.md) 准备 HF 权重。在仓库根目录运行以下命令。
 
 ```sh
 ./chatgpt/build.sh
@@ -12,7 +12,7 @@ mlx-vlm/.venv/bin/python chatgpt/debug.py --metrics
 ./chatgpt/profile-baseline.sh
 ```
 
-`build.sh` 需要 `uv`、Ninja、Xcode 和能编译着色器的 Metal 工具链。它从本地 `mlx/` 构建 Python 扩展、动态库和 Metal 内核，服务环境以 editable 模式安装本地源码。修改 native 源码后重跑 `build.sh`。修改 `mlx-vlm/` 的 Python 源码后可直接重启服务。
+`build.sh` 需要 `uv`、CMake、Ninja、Xcode 和能编译着色器的 Metal 工具链。它使用本仓库的 `mlx/` 和 `third_party/` 构建 Python 扩展、动态库和 Metal 内核，服务环境以 editable 模式安装本地源码。修改 native 源码后重跑 `build.sh`。修改 `mlx-vlm/` 的 Python 源码后可直接重启服务。
 
 构建完成后，CMake 会在 `mlx/build/compile_commands.json` 生成 clangd 可自动发现的编译数据库。已有 `mlx/.venv` 时，可以运行 `./chatgpt/build.sh --compile-commands-only` 单独刷新数据库，跳过 Python 包安装和 MLX 编译。
 

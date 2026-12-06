@@ -9,9 +9,14 @@ export UV_PYTHON_INSTALL_DIR="$project/.python"
 export PYPI_RELEASE=1 MLX_BUILD_FRONTEND_PACKAGE=0 MLX_BUILD_BACKEND_PACKAGE=0
 export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}"
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-10}"
-export CMAKE_ARGS="${CMAKE_ARGS:-} -DMLX_BUILD_METAL=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0"
+export CMAKE_ARGS="${CMAKE_ARGS:-} -DMLX_BUILD_METAL=ON -DMLX_BUILD_CUDA=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=27.0"
 
 mlx_python="$project/mlx/.venv/bin/python"
+
+if [[ ! -f mlx/CMakeLists.txt || ! -f mlx-vlm/pyproject.toml || ! -f third_party/metal_cpp/LICENSE.txt ]]; then
+  print -u2 "The complete Qwen4 MLX source checkout is required."
+  exit 1
+fi
 
 configure_compile_commands() {
   local build_dir="$project/mlx/build"
