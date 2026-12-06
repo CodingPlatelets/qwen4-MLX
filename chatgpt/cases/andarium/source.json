@@ -1,0 +1,10 @@
+{
+  "README.md": {
+    "source": "https://raw.githubusercontent.com/imxieyi/Kernarium/5c56cc4684d16c94dcf04e27d112f885b4315993/Andarium/README.md",
+    "sha256": "e3755ed0033af36523bddcb25f8fd8ac81c372c7ecc356748ed6e241f055bec4"
+  },
+  "screenshot.png": {
+    "source": "User-supplied Kernarium screenshot",
+    "sha256": "753d2696578f4551a34c98355a1435cc4f44b8b8fcaa816b1f8e883fd8412b9b"
+  }
+}
