@@ -8,7 +8,7 @@ Follow the project README to clone the source submodules and prepare the Hugging
 git submodule update --init --recursive
 ./chatgpt/build.sh
 ./chatgpt/service.sh start
-./chatgpt/.venv/bin/python chatgpt/debug.py --metrics
+./mlx-vlm/.venv/bin/python chatgpt/debug.py --metrics
 ./chatgpt/.venv/bin/python chatgpt/prepare-case.py /path/to/screenshot.png
 ./chatgpt/profile-baseline.sh
 ```
@@ -25,7 +25,7 @@ The server listens on `127.0.0.1:18081`, the port used by dsh, with API prefix `
 
 By default, prefill processes up to 2,048 tokens per step. One model instance can serve two sequences concurrently, and the scheduler can advance another request's prefill between decode steps. When the batch contains an active decode, the prefill budget drops to 256 tokens per iteration. Set `QWEN4_MAX_NUM_SEQS` to change the sequence limit, then stop and start the service to apply the change.
 
-Run `debug.py --imports-only` to check the install paths, source origins, and Metal computation. Use `--health-only` to check model readiness and prefix-cache statistics.
+Run `./mlx-vlm/.venv/bin/python chatgpt/debug.py --imports-only` to check the install paths, source origins, and Metal computation. Use `--health-only` to check model readiness and prefix-cache statistics.
 
 ## Benchmark and profile
 
