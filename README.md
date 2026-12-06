@@ -39,4 +39,15 @@
 
 默认生成热请求的轻量 Instruments `.trace` 和 MTP 指标。加 `--include-prefill` 录制完整冷、热请求，加 `--perfetto` 导出 Perfetto。加 `--gputrace` 生成含 GPU buffer 的 Xcode 回放包。详见 [运行和采集说明](chatgpt/README.md)。
 
+### 标准用例性能
+
+2026-12-06 在 Apple M5 Ultra（96 GB，macOS 27.2.1）上实测。使用标准 Andarium 截图和固定 README、Qwen4-35B-A3B MXFP8 和 MTP drafter。单实例依次处理请求，开启 MTP、内存 prefix-cache、MLX 异步调度和 2,048-token chunked prefill。 [模型运行源码](https://github.com/CodingPlatelets/qwen4-MLX/tree/c8fa3b39d27afa79415dfe39f765980a8b19335b)
+
+| 前缀缓存 | ISL（tokens） | 命中（tokens） | TTFT（s） | TPOT（ms/token） |
+| --- | ---: | ---: | ---: | ---: |
+| 冷 | 43,975 | 0 | 13.496 | 13.05 |
+| 热 | 43,975 | 43,974 | 0.590 | 14.15 |
+
+每组先用新缓存租户发冷请求，再重发相同输入。每条请求生成 20 个 tokens，预热一组后取三组实测的中位数。TTFT 从发出请求计到首个文本输出。TPOT 以首末文本输出的间隔除以 19。准备标准图文后运行 `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` 可测量一组，无需采集 trace。
+
 主模型、MTP 权重、回放包、性能录制、本机编译产物和测试图文素材均在使用者机器上生成或准备。项目使用 [MIT License](LICENSE)，依赖、外部模型和用例分别适用各自的上游许可证。 [第三方开源声明](NOTICE.md)

@@ -52,7 +52,7 @@ def stream_completion(url, model, content, output_tokens, tenant, timeout, *, de
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "X-APC-Tenant": tenant},
     )
-    usage = first_token = None
+    usage = first_token = last_token = None
     server_timings = {}
     output = hashlib.sha256() if decode_stats else None
     first_token_unix = None
@@ -88,8 +88,9 @@ def stream_completion(url, model, content, output_tokens, tenant, timeout, *, de
                 delta_text = choice.get("delta", {}).get("content")
                 if not delta_text:
                     continue
+                last_token = time.perf_counter()
                 if first_token is None:
-                    first_token = time.perf_counter()
+                    first_token = last_token
                     first_token_unix = time.time()
                 if output is not None:
                     output.update(delta_text.encode("utf-8"))
@@ -101,6 +102,9 @@ def stream_completion(url, model, content, output_tokens, tenant, timeout, *, de
     prompt = usage["prompt_tokens"]
     cached = usage.get("prompt_tokens_details", {}).get("cached_tokens", 0)
     generated = usage["completion_tokens"]
+    tpot_ms = None
+    if generated > 1 and last_token > first_token:
+        tpot_ms = round(1000 * (last_token - first_token) / (generated - 1), 2)
     if output is not None:
         server_timings["output_sha256"] = output.hexdigest()
     return {
@@ -109,6 +113,7 @@ def stream_completion(url, model, content, output_tokens, tenant, timeout, *, de
         "cache_hit_pct": round(100 * cached / prompt, 2),
         "completion_tokens": generated,
         "ttft_seconds": round(first_token - started, 3),
+        "tpot_ms": tpot_ms,
         "elapsed_seconds": round(elapsed, 3),
         "output_tokens_per_second_end_to_end": round(generated / elapsed, 2),
         "request_started_unix_s": started_unix,
