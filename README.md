@@ -1,22 +1,28 @@
 # Qwen4 MLX
 
-在 Apple Silicon 上用源码版 MLX 和 MLX-VLM 运行 Qwen4-35B-A3B-FP8。仓库提供 HF FP8 权重转换、MTP 和 prefix-cache 服务、Instruments 性能采集，以及显式选择的 Xcode Metal 回放。
+Run Qwen4-35B-A3B-FP8 on Apple Silicon with MLX and MLX-VLM built from source. This repository provides Hugging Face FP8 checkpoint conversion, serving with MTP and prefix caching, Instruments profiling, and optional Xcode Metal replay.
 
-仓库包含完整的 [MLX](mlx/) 和 [MLX-VLM](mlx-vlm/) 源码。Qwen4 的 MTP 调度和 decode 融合已应用到 MLX-VLM。Apple 构建用到的 CMake 依赖位于 [third_party](third_party/)。
+The `mlx/` and `mlx-vlm/` submodules pin exact commits from the project's GitHub forks. The `qwen4` branch in the MLX-VLM fork carries the Qwen4 MTP scheduling and decode fusion changes. The CMake dependencies for the Apple build are included in `third_party/`. [MLX fork](https://github.com/CodingPlatelets/mlx/tree/qwen4) · [MLX-VLM fork](https://github.com/CodingPlatelets/mlx-vlm/tree/qwen4)
 
-## 构建
+## Build
 
-需要 Apple Silicon Mac、macOS 27、带 Metal 工具链的 Xcode、Git、CMake、Ninja 和 uv。以下命令从仓库根目录执行。
+You need an Apple Silicon Mac with macOS 27, Xcode with the Metal toolchain, Git, CMake, Ninja, and uv.
 
 ```sh
+git clone --recurse-submodules https://github.com/CodingPlatelets/qwen4-MLX.git
+cd qwen4-MLX
 ./chatgpt/build.sh
 ```
 
-脚本创建三个独立的 uv 环境，并从本仓库构建 MLX Python 扩展和 Metal kernel。CMake 禁止下载源码。首次运行时，uv 可以安装 CPython 和 Python 依赖，Xcode 提供系统 SDK 和 Metal 工具链。源码版本和许可证见 [开源声明](NOTICE.md)。
+In an existing checkout, run `git submodule update --init --recursive` from the repository root after pulling changes to the pinned revisions.
 
-## 转换并启动
+Make source changes on the `qwen4` branch in the corresponding fork. To update the pin, check out the reviewed fork commit in the submodule and commit the submodule path here.
 
-下面的命令从 Hugging Face 取得官方 FP8 权重，并在仓库旁的 `../models/` 生成主模型和独立的 MTP drafter。转换需要同时容纳源权重、输出和临时分片的磁盘空间。
+The build script creates three independent uv environments and builds the MLX Python extension and Metal kernels from the local submodules and bundled CMake dependencies. CMake source downloads are disabled for the Apple build. On the first run, uv can install CPython and Python dependencies. Xcode provides the system SDK and Metal toolchain. [Source revisions and licenses](NOTICE.md)
+
+## Convert the checkpoint and start the server
+
+These commands download the official FP8 checkpoint from Hugging Face, convert it to the main model and a separate MTP drafter under the sibling `../models/` directory, and start the server. Conversion requires enough disk space for the source checkpoint, converted weights, and temporary shards at the same time.
 
 ```sh
 ./mlx-vlm/.venv/bin/python chatgpt/prepare-checkpoint.py
@@ -24,30 +30,30 @@
 ./chatgpt/.venv/bin/python chatgpt/debug.py --health-only
 ```
 
-已有 HF 快照时，给转换脚本加 `--source /path/to/hf/snapshot`。下载默认使用[固定的官方 FP8 版本](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/tree/4d35041fcd017a5608bd83bb65388757919d029c)，可用 `--revision <hf-commit>` 选择其他版本。
+To use an existing Hugging Face snapshot, pass `--source /path/to/hf/snapshot` to the conversion script. Downloads use a pinned official FP8 revision by default. Pass `--revision <hf-commit>` to select a different revision. [Pinned checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/tree/4d35041fcd017a5608bd83bb65388757919d029c)
 
-服务默认监听 `http://127.0.0.1:18081/v1`，模型 ID 为 `qwen4-35b-a3b`，启用 MTP 和内存前缀缓存。
+The default endpoint is `http://127.0.0.1:18081/v1`, and the model ID is `qwen4-35b-a3b`. MTP and in-memory prefix caching are enabled.
 
-## 性能采集
+## Profile performance
 
-先提供本地 PNG。用例脚本会下载固定版本的 Andarium README 并校验哈希，也可以用 `--readme` 提供相同的本地文件。复现实测图文用例时使用原截图并加 `--require-original`；使用其他 PNG 时，前后对比需保持输入一致。
+Provide a local PNG. The preparation script downloads the pinned Andarium README and verifies its hash. You can also supply the same file locally with `--readme`. To reproduce the published case, use the original screenshot and pass `--require-original`. For comparisons with a different PNG, use the same image in every run.
 
 ```sh
 ./chatgpt/.venv/bin/python chatgpt/prepare-case.py /path/to/screenshot.png
 ./chatgpt/profile-baseline.sh
 ```
 
-默认生成热请求的轻量 Instruments `.trace` 和 MTP 指标。加 `--include-prefill` 录制完整冷、热请求，加 `--perfetto` 导出 Perfetto。加 `--gputrace` 生成含 GPU buffer 的 Xcode 回放包。详见 [运行和采集说明](chatgpt/README.md)。
+The default output is a lightweight Instruments `.trace` and MTP metrics for the warm request. Use `--include-prefill` to record complete cold and warm requests, `--perfetto` to export a Perfetto archive, or `--gputrace` to produce an Xcode replay package with GPU buffers. [Serving and profiling guide](chatgpt/README.md)
 
-### 标准用例性能
+### Standard-case benchmark
 
-2026-12-06 在 Apple M5 Ultra（96 GB，macOS 27.2.1）上实测。使用标准 Andarium 截图和固定 README、Qwen4-35B-A3B MXFP8 和 MTP drafter。单实例依次处理请求，开启 MTP、内存 prefix-cache、MLX 异步调度和 2,048-token chunked prefill。 [模型运行源码](https://github.com/CodingPlatelets/qwen4-MLX/tree/c8fa3b39d27afa79415dfe39f765980a8b19335b)
+Measured on December 6, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. The fixed Andarium case uses the original screenshot and pinned README. A single Qwen4-35B-A3B MXFP8 instance serves requests sequentially with the MTP drafter, in-memory prefix caching, asynchronous MLX scheduling, and 2,048-token chunked prefill. The table records measurements from the source snapshot that preceded the submodule migration. [Benchmarked source snapshot](https://github.com/CodingPlatelets/qwen4-MLX/tree/c8fa3b39d27afa79415dfe39f765980a8b19335b) · [Benchmark results commit](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
 
-| 前缀缓存 | ISL（tokens） | 命中（tokens） | TTFT（s） | TPOT（ms/token） |
+| Prefix cache | ISL (tokens) | Cached tokens | TTFT (s) | TPOT (ms/token) |
 | --- | ---: | ---: | ---: | ---: |
-| 冷 | 43,975 | 0 | 13.496 | 13.05 |
-| 热 | 43,975 | 43,974 | 0.590 | 14.15 |
+| Cold | 43,975 | 0 | 13.496 | 13.05 |
+| Warm | 43,975 | 43,974 | 0.590 | 14.15 |
 
-每组先用新缓存租户发冷请求，再重发相同输入。每条请求生成 20 个 tokens，预热一组后取三组实测的中位数。TTFT 从发出请求计到首个文本输出。TPOT 以首末文本输出的间隔除以 19。准备标准图文后运行 `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` 可测量一组，无需采集 trace。
+Each pair starts with a cold request under a fresh cache tenant and then repeats the same input. Each request generates 20 tokens. Results are medians of three measured pairs after one warm-up pair. TTFT measures the time from request submission to the first text output. TPOT divides the time from the first to the last text output by 19. After preparing the fixed inputs, run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to measure one pair without recording a trace.
 
-主模型、MTP 权重、回放包、性能录制、本机编译产物和测试图文素材均在使用者机器上生成或准备。项目使用 [MIT License](LICENSE)，依赖、外部模型和用例分别适用各自的上游许可证。 [第三方开源声明](NOTICE.md)
+Model weights, replay packages, profiler traces, build products, and benchmark image and text fixtures are prepared or generated locally. The project uses the MIT License. Dependencies, external models, and the benchmark inputs are governed by their respective upstream licenses. [MIT License](LICENSE) · [Third-party notices](NOTICE.md)

@@ -13,8 +13,12 @@ export CMAKE_ARGS="${CMAKE_ARGS:-} -DMLX_BUILD_METAL=ON -DMLX_BUILD_CUDA=OFF -DC
 
 mlx_python="$project/mlx/.venv/bin/python"
 
-if [[ ! -f mlx/CMakeLists.txt || ! -f mlx-vlm/pyproject.toml || ! -f third_party/metal_cpp/LICENSE.txt ]]; then
-  print -u2 "The complete Qwen4 MLX source checkout is required."
+if [[ ! -f mlx/CMakeLists.txt || ! -f mlx-vlm/pyproject.toml ]]; then
+  print -u2 "Initialize the pinned sources with git submodule update --init --recursive."
+  exit 1
+fi
+if [[ ! -f third_party/metal_cpp/LICENSE.txt ]]; then
+  print -u2 "The Qwen4 MLX checkout is missing its bundled CMake dependencies."
   exit 1
 fi
 

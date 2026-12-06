@@ -1,0 +1,8 @@
+[submodule "mlx"]
+	path = mlx
+	url = https://github.com/CodingPlatelets/mlx.git
+	branch = qwen4
+[submodule "mlx-vlm"]
+	path = mlx-vlm
+	url = https://github.com/CodingPlatelets/mlx-vlm.git
+	branch = qwen4
