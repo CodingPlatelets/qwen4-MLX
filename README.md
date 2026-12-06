@@ -32,7 +32,7 @@ These commands download the official FP8 checkpoint from Hugging Face, convert i
 
 To use an existing Hugging Face snapshot, pass `--source /path/to/hf/snapshot` to the conversion script. Downloads use a pinned official FP8 revision by default. Pass `--revision <hf-commit>` to select a different revision. [Pinned checkpoint](https://huggingface.co/Qwen/Qwen4-35B-A3B-FP8/tree/4d35041fcd017a5608bd83bb65388757919d029c)
 
-The default endpoint is `http://127.0.0.1:18081/v1`, and the model ID is `qwen4-35b-a3b`. MTP and in-memory prefix caching are enabled.
+The default endpoint is `http://127.0.0.1:18081/v1`, and the model ID is `qwen4-35b-a3b`. `chatgpt/serve.sh` enables MTP and in-memory APC prefix caching and defaults to native 4-bit NVFP4 KV storage (`--kv-quant-scheme nvfp4`), FP8 pooled QSA indexer keys (`--qsa-indexer-kv-dtype fp8`), and a 1,048,576-token context limit (`--max-kv-size 1048576`). Raw indexer keys stay BF16.
 
 ## Profile performance
 
@@ -47,13 +47,42 @@ The default output is a lightweight Instruments `.trace` and MTP metrics for the
 
 ### Standard-case benchmark
 
-Measured on December 6, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. The fixed Andarium case uses the original screenshot and pinned README. A single Qwen4-35B-A3B MXFP8 instance serves requests sequentially with the MTP drafter, in-memory prefix caching, asynchronous MLX scheduling, and 2,048-token chunked prefill. The table records measurements from the source snapshot that preceded the submodule migration. [Benchmarked source snapshot](https://github.com/CodingPlatelets/qwen4-MLX/tree/c8fa3b39d27afa79415dfe39f765980a8b19335b) · [Benchmark results commit](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
+Measured on December 7, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. The fixed Andarium case uses the original screenshot and pinned README. One Qwen4-35B-A3B MXFP8 instance serves requests sequentially with MTP, in-memory APC, and 2,048-token prefill chunks. Each pair starts with a fresh cache tenant, repeats the same 43,975-token input, and generates 20 tokens per request. The optimized request metrics are medians of three measured pairs after one warm-up pair. Run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to measure one untraced pair. [Published baseline](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
 
-| Prefix cache | ISL (tokens) | Cached tokens | TTFT (s) | TPOT (ms/token) |
-| --- | ---: | ---: | ---: | ---: |
-| Cold | 43,975 | 0 | 13.496 | 13.05 |
-| Warm | 43,975 | 43,974 | 0.590 | 14.15 |
+| Metric | Before · BF16 KV, 393K limit | After · Metal 4.10, NVFP4 KV, FP8 pooled index, 1M limit |
+| --- | ---: | ---: |
+| Cold TTFT, 0 tokens cached | 13.496 s published / 13.99 s clean | **7.351 s** |
+| Cold prefill | 13,213 ms (3,328 tok/s) | **6,822.3 ms** (6,446 tok/s, 1.94×) |
+| Cold TPOT | 15.22 ms/token | **9.15 ms/token** (109.3 tok/s, 1.66×) |
+| Cold prefill GPU bubble | 29.65% | **13.81%** |
+| Warm TTFT, 43,974 tokens cached (100% rounded hit) | 0.590–0.634 s | **0.600 s** |
+| Warm prefill | 46.8 ms | **32.8 ms** |
+| Warm TPOT | 14.15–14.64 ms/token | **9.36 ms/token** (106.8 tok/s, best 9.03 ms/token, 1.56× vs. 14.64 ms/token) |
+| MTP acceptance | 10/11 over 9 rounds | 10/11 over 9 rounds |
+| Resident KV plus state per 44K sequence | 1.11 GB | **0.45 GB** (450.7 MB) |
+| Main KV at 1,048,576 tokens, calculated | 21.47 GB | **6.04 GB** (3.56× compression) |
 
-Each pair starts with a cold request under a fresh cache tenant and then repeats the same input. Each request generates 20 tokens. Results are medians of three measured pairs after one warm-up pair. TTFT measures the time from request submission to the first text output. TPOT divides the time from the first to the last text output by 19. After preparing the fixed inputs, run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to measure one pair without recording a trace.
+TTFT runs from request submission to the first text output. TPOT divides the interval from first to last text output by 19. GPU bubble is the fraction of the selected Instruments window outside the union of active GPU compute intervals.
+
+| Decode forward intervals over output tokens 11–20 | Before · step / verify | After · step / verify |
+| --- | ---: | ---: |
+| Untraced MTP step log | 24.06 / 24.40 ms | **17.65 / 17.97 ms** (1.36× step speedup) |
+| Instruments warm decode | 28.31 / 28.70 ms | **22.54 / 22.90 ms** |
+| Instruments with `--include-prefill` | 35.54 / 36.22 ms | **20.98 / 21.34 ms** (1.69× step speedup) |
+| Instruments warm decode GPU bubble | 16.19% | **13.83%** |
+
+#### Per-operator MFU and MBU
+
+| Operator | Prefill measurement | Decode measurement |
+| --- | --- | --- |
+| BF16 GEMM / GEMV | Output projection 76.8% MFU. Fused GDN / QSA inputs 92.6 / 98.6 TFLOP/s | Fused GDN / QSA inputs 77.4% / 85.2% MBU at T=2 |
+| BF16 LM head | 1.363 ms at M=1 | 1.406 ms at M=2, 60.3% MBU |
+| MXFP8 QMM | 48.7–87.7% MFU across profiled shapes | — |
+| MXFP8 gather-QMM / gather-QMV | Sorted gate+up / down 55.6% / 46.8% MFU | Gather gate+up / down 47.9% / 33.0% MBU at T=2 |
+| GDN core | C16, 42.027 ms across 30 layers, 20.2% FP32 MFU | Chained T=2, 0.254 ms across 30 layers, 41.8% MBU (84.0% of measured read/write copy bandwidth) |
+| QSA sparse attention, BF16 / NVFP4 | Shifted selection, 38.04 / 68.40 ms across 10 layers, 20.4% / 11.4% MFU | T=2, 0.408 / 0.652 ms across 10 layers, 17.1% / 3.0% MBU |
+| QSA indexer, BF16 / FP8 pooled keys | 11.264 / 11.263 ms across 10 layers. FP8 modeled MFU in the CSV is 36.7% | T=2, 0.292 / 0.287 ms across 10 layers. FP8 modeled MBU in the CSV is 90.3% |
+
+The operator table uses the V3 kernel profiles and the later 6.840 ms/layer NVFP4 prefill measurement for shifted selections. Kernel MFU uses the applicable compute reference. MBU uses the 1,200 GB/s bandwidth ceiling. The CSV scales 2,048-token kernel samples to the full prompt and apportions fused QSA projections by output width. HC projections and shape-matched QSA prefill projections use V1 profiles. HC pointwise work, GDN convolution, PLE, vision, embedding, final mixing, and unisolated MTP work use throughput or bandwidth proxies. V6 trace spans are reported separately. The CSV stores the exact cold prefill Instruments pair and scales the warm trace GPU duty ratio to the untraced forward interval. [Roofline calculator](qwen4_roofline_calculator.csv)
 
 Model weights, replay packages, profiler traces, build products, and benchmark image and text fixtures are prepared or generated locally. The project uses the MIT License. Dependencies, external models, and the benchmark inputs are governed by their respective upstream licenses. [MIT License](LICENSE) · [Third-party notices](NOTICE.md)

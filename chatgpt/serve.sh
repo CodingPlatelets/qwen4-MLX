@@ -30,10 +30,16 @@ elif [[ -n "${QWEN4_MTP_SWEEP_TENANT:-}" ]]; then
   server=("$project/chatgpt/benchmark-mtp-sweep.py" --serve)
 fi
 
+kv_args=(--qsa-indexer-kv-dtype "${QWEN4_QSA_INDEXER_KV_DTYPE:-fp8}")
+if [[ "${QWEN4_KV_QUANT_SCHEME:-nvfp4}" != "none" ]]; then
+  kv_args+=(--kv-quant-scheme "${QWEN4_KV_QUANT_SCHEME:-nvfp4}")
+fi
+
 # MLX-VLM exposes the --model argument as the public model ID.
 cd -- "$models"
 exec "$python" "${server[@]}" \
   --model "$model_id" --host 127.0.0.1 --port "${QWEN4_PORT:-18081}" \
   --draft-model "$draft_model" --draft-kind mtp \
-  --max-kv-size 393216 --max-tokens 16384 \
+  "${kv_args[@]}" \
+  --max-kv-size "${QWEN4_MAX_KV_SIZE:-1048576}" --max-tokens 16384 \
   --prefill-step-size 2048 --max-num-seqs "${QWEN4_MAX_NUM_SEQS:-2}"
