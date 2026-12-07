@@ -47,42 +47,48 @@ The default output is a lightweight Instruments `.trace` and MTP metrics for the
 
 ### Standard-case benchmark
 
-Measured on December 7, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. The fixed Andarium case uses the original screenshot and pinned README. One Qwen4-35B-A3B MXFP8 instance serves requests sequentially with MTP, in-memory APC, and 2,048-token prefill chunks. Each pair starts with a fresh cache tenant, repeats the same 43,975-token input, and generates 20 tokens per request. The optimized request metrics are medians of three measured pairs after one warm-up pair. Run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to measure one untraced pair. [Published baseline](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
+Measured on December 7, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. The fixed Andarium case (`ISL = 43,975` tokens) uses the original screenshot and pinned README. One Qwen4-35B-A3B MXFP8 instance serves requests sequentially with `1,048,576` context, NVFP4 4-bit KV, FP8 pooled indexer, APC ON, MTP-3 ON, `MLX_GATED_DELTA_STAGED=1`, and `QWEN4_GDN_REPLAY=1` (100% coherent output verified: `'Kernarium\n\n1,2,3,4,5,6...'`). Each pair starts with a fresh cache tenant, repeats the same 43,975-token prompt, and generates 20 tokens per request; optimized request metrics are 3-pair means after one warm-up pair. Run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to measure one untraced pair. [Published baseline](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
 
-| Metric | Before · BF16 KV, 393K limit | After · Metal 4.10, NVFP4 KV, FP8 pooled index, 1M limit |
+| Metric | Before · BF16 KV, 393K limit | After · Staged NAX + ReplaySSM, NVFP4 KV, FP8 index, 1M limit |
 | --- | ---: | ---: |
-| Cold TTFT, 0 tokens cached | 13.496 s published / 13.99 s clean | **7.351 s** |
-| Cold prefill | 13,213 ms (3,328 tok/s) | **6,822.3 ms** (6,446 tok/s, 1.94×) |
-| Cold TPOT | 15.22 ms/token | **9.15 ms/token** (109.3 tok/s, 1.66×) |
-| Cold prefill GPU bubble | 29.65% | **13.81%** |
-| Warm TTFT, 43,974 tokens cached (100% rounded hit) | 0.590–0.634 s | **0.600 s** |
-| Warm prefill | 46.8 ms | **32.8 ms** |
-| Warm TPOT | 14.15–14.64 ms/token | **9.36 ms/token** (106.8 tok/s, best 9.03 ms/token, 1.56× vs. 14.64 ms/token) |
+| Cold TTFT, 0 tokens cached | 13.496 s published / 13.99 s clean | **8.266 s** (3-pair mean) |
+| Cold prefill (`43,975` tok) | 13,213 ms (3,328 tok/s) | **7,753.7 ms** (`7,758.00 / 7,745.07 / 7,758.03 ms`, **5,672 tok/s**, 1.70×) |
+| Cold decode (`MTP-3`, `10/11` accepted) | 15.22 ms/token | **107.3 tok/s** (`TPOT 9.79 ms`, `avg_step_wall 19.85 ms`, 1.55×) |
+| Cold prefill GPU util / bubble | 70.35% / 29.65% | **79.7% util / 20.3% bubble** (`7,043.39 ms` GPU active / `8,837.73 ms` wall) |
+| Warm TTFT (`43,974` cached, 100% hit) | 0.590–0.634 s | **0.576 s** (3-pair mean) |
+| Warm APC prefill | 46.8 ms | **33.40 ms** (`33.26 / 33.45 / 33.48 ms`, **232×** vs. cold) |
+| Warm decode (`MTP-3`, `10/11` accepted) | 14.15–14.64 ms/token | **104.2 tok/s** (`TPOT 10.08 ms`, `avg_step_wall 19.49 ms`, 1.45× vs. 14.64 ms) |
+| Warm decode GPU util / bubble (5 MTP-3 steps) | 83.81% / 16.19% | **85.4% util / 14.6% bubble** (`102.01 / 119.45 ms`, `20.40 ms/step` GPU; decode-only trace **88.5%** util) |
 | MTP acceptance | 10/11 over 9 rounds | 10/11 over 9 rounds |
-| Resident KV plus state per 44K sequence | 1.11 GB | **0.45 GB** (450.7 MB) |
-| Main KV at 1,048,576 tokens, calculated | 21.47 GB | **6.04 GB** (3.56× compression) |
+| Resident KV + state (44K) / Main KV (1M) | 1.11 GB / 21.47 GB | **0.45 GB** (450.7 MB) / **6.04 GB** (3.56× compression) |
 
-TTFT runs from request submission to the first text output. TPOT divides the interval from first to last text output by 19. GPU bubble is the fraction of the selected Instruments window outside the union of active GPU compute intervals.
+TTFT runs from request submission to the first text output. TPOT divides the interval from first to last text output by 19. Instruments GPU utilization and bubble come from `baseline-20261207-041319` and `decode-timeline-20261207-041250` using the union of active GPU compute intervals.
 
-| Decode forward intervals over output tokens 11–20 | Before · step / verify | After · step / verify |
-| --- | ---: | ---: |
-| Untraced MTP step log | 24.06 / 24.40 ms | **17.65 / 17.97 ms** (1.36× step speedup) |
-| Instruments warm decode | 28.31 / 28.70 ms | **22.54 / 22.90 ms** |
-| Instruments with `--include-prefill` | 35.54 / 36.22 ms | **20.98 / 21.34 ms** (1.69× step speedup) |
-| Instruments warm decode GPU bubble | 16.19% | **13.83%** |
+#### Engineering milestones & ReplaySSM A/B
+
+1. **MLX Staged NAX GDN Numerical Fix** (`mlx/mlx/backend/metal/kernels/gated_delta_update_nax.h`): replaced repeated-squaring NAX inversion (`L -> L^2 -> L^4 -> L^8`, which exploded on correlated keys / high $\beta$ to `NaN` / `'!'` collapse at `T >= ~800`) with pre-decay exact IEEE-754 FP32 forward substitution plus M5 NAX 10-bit mantissa truncation compensation. Verified zero `NaN`/`Inf` across 966 grid cases and real Qwen4 Layer-0 through `T=4096` (`max_y_err=9.77e-4`, `max_s_err=2.67e-4`), with `+0.9%` latency (`0.734 -> 0.740 ms` at `T=2048`, 29% faster than legacy NAX `1.042 ms`).
+2. **MTP-3 GDN Replay (`B0` + `B1` ReplaySSM, `arXiv:2610.13778v1`)** (`mlx-vlm/mlx_vlm/models/qwen4_exp/gdn_replay.py`, `cache.py`, `fused_ops.py`, `language.py`, `ar.py`): stores base FP32 checkpoint state in `B0` and compact transition inputs (`81 KiB/layer/T4` with FP32 corrections, window `L=16`) in `B1`. Cuts recurrent SSM cache traffic by **73.1%** (`314.57 -> 84.75 MB/step`, non-flush `1R+0W`, O(1) cursor rollback, single-dispatch fused flush+verify `1R+1W`). Microbench 30L improves `0.857 -> 0.534 ms` (**1.61×**; non-flush `0.495 ms` / **1.73×**); pipelined Metal 30L runs **`0.351 ms`** non-flush / **`0.365 ms`** flush vs. `0.423 ms` legacy.
+
+| A/B on identical fixed MLX (2 pairs, `QWEN4_GDN_REPLAY=1` vs. `0`) | `REPLAY=0` | `REPLAY=1` (3-pair mean) | Delta |
+| --- | ---: | ---: | ---: |
+| Warm decode (`MTP-3`) | 98.25 tok/s (`20.78 ms/step`) | **104.2 tok/s (`19.49 ms/step`)** | **+6.1% (`-1.29 ms/step`)** |
+| Cold decode (`MTP-3`) | 104.0 tok/s (`20.23 ms/step`) | **107.3 tok/s (`19.85 ms/step`)** | **+3.2% (`-0.38 ms/step`)** |
 
 #### Per-operator MFU and MBU
 
-| Operator | Prefill measurement | Decode measurement |
-| --- | --- | --- |
-| BF16 GEMM / GEMV | Output projection 76.8% MFU. Fused GDN / QSA inputs 92.6 / 98.6 TFLOP/s | Fused GDN / QSA inputs 77.4% / 85.2% MBU at T=2 |
-| BF16 LM head | 1.363 ms at M=1 | 1.406 ms at M=2, 60.3% MBU |
-| MXFP8 QMM | 48.7–87.7% MFU across profiled shapes | — |
-| MXFP8 gather-QMM / gather-QMV | Sorted gate+up / down 55.6% / 46.8% MFU | Gather gate+up / down 47.9% / 33.0% MBU at T=2 |
-| GDN core | C16, 42.027 ms across 30 layers, 20.2% FP32 MFU | Chained T=2, 0.254 ms across 30 layers, 41.8% MBU (84.0% of measured read/write copy bandwidth) |
-| QSA sparse attention, BF16 / NVFP4 | Shifted selection, 38.04 / 68.40 ms across 10 layers, 20.4% / 11.4% MFU | T=2, 0.408 / 0.652 ms across 10 layers, 17.1% / 3.0% MBU |
-| QSA indexer, BF16 / FP8 pooled keys | 11.264 / 11.263 ms across 10 layers. FP8 modeled MFU in the CSV is 36.7% | T=2, 0.292 / 0.287 ms across 10 layers. FP8 modeled MBU in the CSV is 90.3% |
+Computed from `per_op_profile_20261207.json` against the M5 Ultra roofline in [qwen4_roofline_calculator.csv](qwen4_roofline_calculator.csv) (`94.4 TFLOP/s` MXFP8, `88.4 TFLOP/s` BF16, `26.5 TFLOP/s` FP32, `1,200 GB/s` decimal memory bandwidth):
 
-The operator table uses the V3 kernel profiles and the later 6.840 ms/layer NVFP4 prefill measurement for shifted selections. Kernel MFU uses the applicable compute reference. MBU uses the 1,200 GB/s bandwidth ceiling. The CSV scales 2,048-token kernel samples to the full prompt and apportions fused QSA projections by output width. HC projections and shape-matched QSA prefill projections use V1 profiles. HC pointwise work, GDN convolution, PLE, vision, embedding, final mixing, and unisolated MTP work use throughput or bandwidth proxies. V6 trace spans are reported separately. The CSV stores the exact cold prefill Instruments pair and scales the warm trace GPU duty ratio to the untraced forward interval. [Roofline calculator](qwen4_roofline_calculator.csv)
+| Operator | Prefill (`T=2048` chunk) | Decode (`MTP-3` verify `T=4` + draft `T=1`) |
+| --- | --- | --- |
+| BF16 GEMM / GEMV (target) | **114.470 ms** (`63.90 TFLOP/s`, **72.3% BF16 MFU**; GDN/QSA proj 86.3–107.2%) | **7.868 ms** (`4.61 GB`, **48.8% MBU**; `lm_head` `1.075 ms`, **79.0% MBU**) |
+| MXFP8 MoE (40L routed) | **80.992 ms** (`50.91 TFLOP/s`, **53.9% MXFP8 MFU**) | **4.328 ms** (`3.98 GB` at 30.53 uniq experts, **76.7% MBU**; 80.3% at 32 uniq) |
+| GDN Core (30L) | **23.079 ms** staged NAX C16 (`9.77 TFLOP/s`, **36.9% FP32 MFU**) | **0.351 ms** ReplaySSM non-flush / **0.365 ms** flush vs. `0.423 ms` legacy (`87.72 MB/step`, **20.8% MBU**) |
+| QSA NVFP4 (10L, 4-bit KV) | **61.690 ms** (`11.14 TFLOP/s`, **12.6% BF16 MFU**) | **1.041 ms** (`47.95 MB`, **3.8% MBU**) |
+| QSA Indexer (10L, FP8 pooled) | **9.338 ms** (`44.2%` causal-avg / `93.9%` dense FP32 MFU) | **0.356 ms** (`14.19 MB` FP8 1-pass, **3.3% MBU**; 72.9% vs. BF16-key model) |
+| PLE (1L) | **4.404 ms** (`19.53 TFLOP/s`, **22.1% BF16 MFU**) | **0.115 ms** (`43.28 MB`, **31.4% MBU**) |
+| RMSNorm / Elementwise | **42.065 ms** (`rms_norm` 4.504, `hc` 24.512, `gdn` 3.057, `moe` 9.992) | **5.263 ms** (`rms_norm` 0.940, `hc` 2.360, `gdn` 0.807, `moe` 1.156) |
+| Total Target Verify / Prefill Chunk | **336.038 ms** (`40.9%` chunk MFU, `22.1%` MBU) | **19.322 ms** verify + **1.164 ms/draft** (`22.814 ms` GPU op sum; real warm step wall **19.49 ms**) |
+
+[Roofline calculator](qwen4_roofline_calculator.csv) stores full-ISL (`43,975` tokens) scaled prefill times, `T=4 + 3 drafts` MTP-3 decode models with ReplaySSM `B0+B1`, the exact `baseline-20261207-041319` cold prefill Instruments span, and scaled warm GPU busy intervals.
 
 Model weights, replay packages, profiler traces, build products, and benchmark image and text fixtures are prepared or generated locally. The project uses the MIT License. Dependencies, external models, and the benchmark inputs are governed by their respective upstream licenses. [MIT License](LICENSE) · [Third-party notices](NOTICE.md)
