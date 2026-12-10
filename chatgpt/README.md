@@ -1,6 +1,6 @@
 # Qwen4 Serving and Profiling
 
-The `mlx/`, `mlx-vlm/`, and `chatgpt/` directories each have an independent uv-managed `.venv`. All three use the CPython installation managed by uv in the repository's `.python/` directory. The server uses `mlx-vlm/.venv`, and the benchmark and trace tools use `chatgpt/.venv`. The converted main and MTP checkpoints live in `../models/qwen4-35b-a3b` and `../models/qwen4-35b-a3b-mtp`, relative to the repository root.
+The `mlx/`, `mlx-vlm/`, and `chatgpt/` directories each have an independent uv-managed `.venv`. All three use the CPython installation managed by uv in the repository's `.python/` directory. The server uses `mlx-vlm/.venv`, and the benchmark and trace tools use `chatgpt/.venv`. The default model directory is `../models` relative to the repository root. Set `QWEN4_MODELS_DIR` to use a different directory.
 
 Follow the project README to clone the source submodules and prepare the Hugging Face checkpoint. Run these commands from the repository root. [Project README](../README.md)
 
@@ -8,7 +8,7 @@ Follow the project README to clone the source submodules and prepare the Hugging
 git submodule update --init --recursive
 ./chatgpt/build.sh
 ./chatgpt/service.sh start
-./mlx-vlm/.venv/bin/python chatgpt/debug.py --metrics
+./chatgpt/.venv/bin/python chatgpt/debug.py --metrics
 ./chatgpt/.venv/bin/python chatgpt/prepare-case.py /path/to/screenshot.png
 ./chatgpt/profile-baseline.sh
 ```
@@ -21,24 +21,55 @@ CMake writes the compilation database at `mlx/build/compile_commands.json`, wher
 
 `service.sh` manages a `launchd` job in the current macOS login session and supports `start`, `restart`, `stop`, and `status`. The log is at `run/server.log`. Run `./chatgpt/serve.sh` directly to see foreground logs.
 
-The server listens on `127.0.0.1:18081`, the port used by dsh, with API prefix `/v1` and model ID `qwen4-35b-a3b`. It resolves the main checkpoint from the sibling `../models/` directory and loads the MTP weights by absolute path. The launch script enables in-memory prefix caching and sets a context limit of 393,216 tokens.
+The server listens on `127.0.0.1:18081` with API prefix `/v1` and model ID `qwen4-35b-a3b`. The foreground and launchd defaults are a **1,048,576-token** context limit, **NVFP4** main KV, **FP8** pooled QSA index keys, and in-memory prefix caching. Override these with `QWEN4_MAX_KV_SIZE`, `QWEN4_KV_QUANT_SCHEME`, and `QWEN4_QSA_INDEXER_KV_DTYPE`. Stop and start the launchd job to apply environment changes.
 
-By default, prefill processes up to 2,048 tokens per step. One model instance can serve two sequences concurrently, and the scheduler can advance another request's prefill between decode steps. When the batch contains an active decode, the prefill budget drops to 256 tokens per iteration. Set `QWEN4_MAX_NUM_SEQS` to change the sequence limit, then stop and start the service to apply the change.
+`prepare-checkpoint.py` publishes both checkpoints together in `QWEN4_MODELS_DIR/qwen4-checkpoint/` with a manifest recording the source, config and index digests, and shard sizes. Serving discovers that bundle and also accepts the original sibling `qwen4-35b-a3b` and `qwen4-35b-a3b-mtp` directories directly under `QWEN4_MODELS_DIR`.
 
-Run `./mlx-vlm/.venv/bin/python chatgpt/debug.py --imports-only` to check the install paths, source origins, and Metal computation. Use `--health-only` to check model readiness and prefix-cache statistics.
+By default, prefill processes up to 4,096 tokens per step. One model instance can serve two sequences concurrently, and the scheduler can advance another request's prefill between decode steps. While any group is decoding, each group uses a 512-token per-step prefill cap. Set `QWEN4_PREFILL_STEP_SIZE` and `QWEN4_MIXED_PREFILL_STEP_SIZE` to change these budgets. The default request queue holds 64 entries and admission times out after 60 seconds. Set `MLX_VLM_REQUEST_QUEUE_SIZE` and `MLX_VLM_ADMISSION_TIMEOUT` to override them. Set `QWEN4_MAX_NUM_SEQS` to change the sequence limit. Stop and start the service to apply environment changes.
+
+Run `./chatgpt/.venv/bin/python chatgpt/debug.py` to check worker liveness, context limits, cache layout, the loaded MTP drafter, prefix-cache statistics, and a short chat completion. The client environment skips the local Metal probe when MLX is absent. Use `--health-only` for the HTTP health checks alone, or run `./mlx-vlm/.venv/bin/python chatgpt/debug.py --imports-only` to check install paths, source origins, and local Metal computation.
 
 ## Benchmark and profile
 
-`benchmark.py` uses the fixed Andarium case by default. Both streaming requests send the original screenshot at `cases/andarium/screenshot.png` and the full text at `cases/andarium/README.md`, and each generates 20 tokens. `cases/andarium/source.json` records the pinned README revision and SHA-256 hashes for the two inputs. Each run uses a fresh cache tenant and checks that the cold request hits zero cached tokens, the warm request hits the cache, and both requests accept MTP draft tokens. Pass `--prefix-repeats` to use a synthetic text case.
+`benchmark.py` defaults to the 128-token Andarium Project Architecture Analysis & Technical Interpretation case. Each run sends **1 salted warmup** (pixel LSB flip + text salt + fresh warmup tenant) followed by **1 normal uncached 128-token request** using the original screenshot at `cases/andarium/screenshot.png` and the full text at `cases/andarium/README.md`. The prompt asks for the screenshot project's relationship to Andarium and an analysis of its architecture, execution workflow, and engineering trade-offs, using greedy decoding with reasoning disabled. `cases/andarium/source.json` records the pinned README revision and SHA-256 hashes for the inputs. The uncached request verifies `cached_tokens == 0`, `vision_cache_hits == 0` (via `X-Vision-Cache: bypass`), the pinned output digest, `128` completion tokens, and actual MTP acceptance. Pass `--include-apc-warm` to also measure a warm request reusing the prompt up to the exact APC guard (defaulting to one token), or `--prefix-repeats` to use a synthetic text case.
 
-`profile-baseline.sh [output-dir]` records a lightweight decode timeline by default. It warms the prefix cache with the fixed Andarium case, attaches Instruments to the same server process, and records the warm request. The `xctrace Metal System Trace` capture uses a five-second rolling window to limit its size. The default output directory is `run/decode-timeline-*`. Open `baseline.trace` in Instruments to see CPU stacks, Metal submissions, and the GPU Compute timeline. Metrics for generated tokens 11–20 are aligned to full MTP steps, so the first included step can span tokens 10 and 11. [Metal.jl external profiler](https://github.com/JuliaGPU/Metal.jl/blob/135264932fb9e10622ad0821ffcbe26171c952ae/src/utilities.jl#L324-L385) · [vllm-metal profiling](https://github.com/vllm-project/vllm-metal/blob/576f9b226ea9aa8f0fe51887b5a08c503f0fc6be/docs/profiling.md#L200-L211)
+Add `--print-output` to include the exact generated text in the JSON report. If a change shifts the greedy output, add `--skip-output-digest-check` to report the output digest while keeping the cache, length, and MTP checks active. Use `--expected-output-sha256` to validate a candidate digest before updating the pin.
 
-Pass `--include-prefill` to capture both complete requests in one Instruments trace. Its default output directory is `run/baseline-*`. Both Instruments modes save `benchmark.json`, `mtp-steps.jsonl`, and `decode-step-metrics.json`.
+### 128-token Project Analysis standard case
+
+Run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to verify the Round 4 post-tuning single-request baseline on Apple M5 Ultra (`43,984` prompt tokens, `0` APC cached tokens, `0` `vision_cache` hits, `128` completion tokens, output SHA-256 `7e2f0b1bdd74e47883be210d41caad4f53285980f0c33385f7f59aed16c8f59e`):
+
+| Metric | Round 2 baseline | Round 3 optimized | Round 4 untraced (post-tuning) | Round 4 `xctrace` (`--include-prefill`) |
+| --- | ---: | ---: | ---: | ---: |
+| Uncached prefill (`43,984` tok) | 6,763.65 ms / 6,503.1 tok/s | 6,328.00 ms / 6,950.8 tok/s | **5,604.21–5,640.64 ms / 7,797.7–7,848.4 tok/s** | 5,685.44 ms / 7,736.3 tok/s |
+| Uncached TTFT | 7.247 s | 6.719 s | **6.165–6.170 s** | 6.496 s |
+| Decode / TPOT (`128` tok) | 84.22 / 84.89 tok/s · 11.87 ms | 87.03 / 87.73 tok/s · 11.48 ms | **90.35–92.49 / 91.06–93.22 tok/s · 10.81–11.06 ms** | 64.60 / 65.11 tok/s · 15.48 ms (traced) |
+| End-to-end request wall | — | — | **7.538–7.576 s** (`16.90–16.98 tok/s`) | 8.462 s (`15.13 tok/s`) |
+| MTP-3 acceptance on technical prose | 64/163 (39.26%), 63 rounds | 65/160 (40.62%), 62 rounds | **70/153 (45.75%) over 57 rounds** | **70/153 (45.75%) over 57 rounds** |
+| Prefill GPU-span util / bubble | — | — | — | **96.80% util / 3.20% bubble** (`5,872.97 / 6,067.09 ms`) |
+| Prefill command buffers (`xctrace`) | — | — | — | **293** (`304` encoders; down from `21,185` -> `~290`, `-98.6%`) |
+
+TTFT measures submission to the first text output. TPOT divides the first-to-last text interval by 127. The paired decode rates use 127 and 128 tokens over that interval, respectively. On the full digest-checked untraced run, prefill completed in **5,640.64 ms** (`7,797.69 tok/s`), TTFT was **6.165 s**, TPOT was **10.81 ms** (`92.49 / 93.22 tok/s`), and total wall time was **7.538 s** (`5,604.21 ms` / `7,848.39 tok/s` on the initial `--skip-output-digest-check` run). In the `--include-prefill` Instruments capture (`run/round4-single-prefill`), client TTFT GPU utilization was **90.41%** (`95.80%` over server prefill), and GPU-span bubble remained **`3.20%` (`< 5%`)**.
+
+| Kernel or pipeline measurement | Before | Round 3 | Round 4 (post-tuning) |
+| --- | ---: | ---: | ---: |
+| QSA NVFP4 prefill MFU (`T=2048–4096`) | 15.5%–20.2% MFU | 42.5%–46.2% MFU | **62.4%–67.3% MFU** |
+| Grouped MoE MXFP8 GEMM MFU (combined fused) | — | 73.4% BF16 NAX GEMM MFU | **84.9%–90.3% MFU (combined fused 88.3%–89.2%)** |
+| MTP `GDNReplay` (`B0 + B1` ReplaySSM) | `423 µs` legacy | `351 / 365 µs` (`L=16`) | **`DEFAULT_WINDOW = 32`, zero non-flush `B1` prefix copy** |
+| 38-layer MoE unsort and weighted-sum epilogue | 26.19 ms | **5.86 ms (−77.6%)** | **5.86 ms (−77.6%)** |
+| 48-layer, four-stream HC, `T=4096` / `T=4` | 114.73 ms / 4.91 ms | **96.55 ms / 3.27 ms** | **96.55 ms / 3.27 ms** |
+| ImageIO and fused Metal bicubic/patchify | 56.56 ms | **12.87 ms cold / 0.30 ms warm** | **12.87 ms cold / 0.30 ms warm** |
+
+### Profiling tools
+
+`profile-baseline.sh [output-dir]` records a lightweight decode timeline by default. It runs the uncached Andarium request to populate the prefix cache, attaches Instruments to the same server process, and records the APC-warm request. The `xctrace Metal System Trace` capture uses a five-second rolling window to limit its size. The default output directory is `run/decode-timeline-*`. Open `baseline.trace` in Instruments to see CPU stacks, Metal submissions, and the GPU Compute timeline. Metrics for generated tokens 11–20 are aligned to full MTP steps, so the first included step can span tokens 10 and 11. [Metal.jl external profiler](https://github.com/JuliaGPU/Metal.jl/blob/135264932fb9e10622ad0821ffcbe26171c952ae/src/utilities.jl#L324-L385) · [vllm-metal profiling](https://github.com/vllm-project/vllm-metal/blob/576f9b226ea9aa8f0fe51887b5a08c503f0fc6be/docs/profiling.md#L200-L211)
+
+Pass `--include-prefill` to run a separate salted warmup first, then capture one complete uncached prefill and decode request in one Instruments trace. Its default output directory is `run/baseline-*`. Both Instruments modes save `benchmark.json`, `mtp-steps.jsonl`, and `decode-step-metrics.json`. The exporter joins MTP steps to the measured request by request ID and supports timestamp matching for legacy traces.
 
 Pass `--perfetto` to export `qwen4-baseline.perfetto.tar.gz`. Select **Open trace file** in Perfetto to inspect the request, MTP step, GPU compute, CPU encoding, and command submission tracks. [Perfetto UI](https://ui.perfetto.dev/)
 
 Run `./chatgpt/profile-metal.sh 15s` to record a separate Metal System Trace under `run/traces/`.
 
-Pass `--gputrace` to use MLX Metal Capture for generated tokens 11–20 of a warm request with the same inputs. The default output is `run/metal-replay-*/baseline.gputrace`, which contains the GPU buffers needed for per-dispatch replay in Xcode. This mode temporarily switches the single source-built service to capture mode on the existing port and restores normal service when capture finishes.
+The `--gputrace` mode captures generated tokens 11–20 of a warm request for per-dispatch replay in Xcode. The capture server accepts request budgets of 20 tokens or more, including the 128-token standard case. The default output is `run/metal-replay-*/baseline.gputrace`. This mode temporarily switches the service to capture mode on the existing port and restores normal service when capture finishes. Capture stops on cancellation or worker shutdown and has a 120-second default deadline configurable through `QWEN4_METAL_CAPTURE_TIMEOUT`.
 
 `benchmark-mtp-sweep.py --tenant <tenant> --output <report.json>` interleaves adaptive MTP with modes that propose three to seven draft tokens, using the same fixed input. Set `QWEN4_MTP_SWEEP_TENANT` to the same tenant when starting the test server. The report includes warm-cache decode TPOT, intervals between consecutive steps in the tokens 11–20 window, and the number of proposed and accepted tokens per step. MLX-VLM's MTP block size includes one target token, so a step can propose at most the block size minus one.

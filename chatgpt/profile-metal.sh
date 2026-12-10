@@ -3,7 +3,10 @@ set -euo pipefail
 
 project="${0:A:h:h}"
 job="gui/$(id -u)/local.qwen4-source"
-pid=$(launchctl print "$job" | awk '$1 == "pid" && $2 == "=" && !found++ { print $3 }')
+pid=$( (launchctl print "$job" 2>/dev/null || true) | awk '$1 == "pid" && $2 == "=" && !found++ { print $3 }')
+if [[ -z "$pid" ]]; then
+  pid=$(lsof -nP -iTCP:"${QWEN4_PORT:-18081}" -sTCP:LISTEN -t 2>/dev/null | head -n 1 || true)
+fi
 if [[ -z "$pid" ]]; then
   print -u2 "The Qwen4 source service has no running process."
   exit 1

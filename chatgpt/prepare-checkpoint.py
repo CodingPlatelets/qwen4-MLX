@@ -2,6 +2,8 @@
 """Convert the official Qwen4 FP8 checkpoint and extract its native MTP head."""
 
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -14,6 +16,7 @@ HF_MODEL = "Qwen/Qwen4-35B-A3B-FP8"
 HF_REVISION = "4d35041fcd017a5608bd83bb65388757919d029c"
 BASE_NAME = "qwen4-35b-a3b"
 DRAFT_NAME = f"{BASE_NAME}-mtp"
+BUNDLE_NAME = "qwen4-checkpoint"
 NGRAM = ".ple.ple_embedding.ngram_embedding."
 MODEL_FILES = (".json", ".py", ".model", ".tiktoken", ".txt", ".jinja")
 DOCUMENT_PREFIXES = ("README", "LICENSE", "NOTICE")
@@ -45,7 +48,7 @@ def read_shard(path, scratch):
 
 def convert_base(source, base):
     import mlx.core as mx
-    from mlx_vlm.fp8 import make_quantization_config, transform_fp8_weights
+    from mlx_vlm.fp8 import make_quantization_config, transform_fp8_weights, validate_fp8_pairs
     from mlx_vlm.speculative.drafters.qwen4_exp_mtp.qwen4_exp_mtp import MTP_PREFIXES
 
     config = json.loads((source / "config.json").read_text(encoding="utf-8"))
@@ -91,6 +94,10 @@ def convert_base(source, base):
         values = read_shard(source / name, base.parent)
         if values.keys() != expected:
             raise ValueError(f"Shard tensors disagree with the index: {name}")
+        validate_fp8_pairs(
+            {key: value for key, value in values.items() if NGRAM not in key},
+            scale_suffix,
+        )
         weights = {}
         for key, weight in values.items():
             if key.startswith(MTP_PREFIXES):
@@ -102,6 +109,8 @@ def convert_base(source, base):
                     prefix = key.split(NGRAM, 1)[0] + NGRAM
                     # Match the Qwen4 sanitizer's BF16 reconstruction while
                     # keeping the output n-gram tables mmap-compatible.
+                    if prefix not in ngram_scales:
+                        raise ValueError(f"Missing FP8 PLE scale for {key!r}.")
                     weight = mx.from_fp8(weight, dtype=mx.bfloat16) * ngram_scales[prefix]
             weights[key] = weight
         if weights:
@@ -147,10 +156,9 @@ def main():
     from mlx_vlm.split_mtp import split_mtp
 
     models = args.models_dir.expanduser().resolve()
-    base, draft = models / BASE_NAME, models / DRAFT_NAME
-    for path in (base, draft):
-        if path.exists() or path.is_symlink():
-            parser.exit(1, f"Output already exists: {path}\n")
+    bundle = models / BUNDLE_NAME
+    if bundle.exists() or bundle.is_symlink():
+        parser.exit(1, f"Output already exists: {bundle}\n")
     if args.source is None:
         source = Path(snapshot_download(
             repo_id=HF_MODEL,
@@ -164,24 +172,42 @@ def main():
         parser.error("Use a snapshot directory and an output directory outside that snapshot")
 
     models.mkdir(parents=True, exist_ok=True)
-    lock = models / ".qwen4-fp8-conversion"
-    lock.mkdir()
-    try:
-        staged_base, staged_draft = lock / BASE_NAME, lock / DRAFT_NAME
-        convert_base(source, staged_base)
-        split_mtp(str(source), str(staged_draft), model_type="qwen4_moe")
-        for path in (base, draft):
-            if path.exists() or path.is_symlink():
-                raise FileExistsError(path)
-        staged_base.rename(base)
+    # The kernel releases this lock even when a converter is killed. Keep
+    # staging on the same filesystem so one rename publishes both checkpoints.
+    with (models / ".qwen4-checkpoint.lock").open("a") as lock:
         try:
-            staged_draft.rename(draft)
-        except OSError:
-            base.rename(staged_base)
-            raise
-    finally:
-        shutil.rmtree(lock)
-    print(f"Base checkpoint: {base}\nMTP drafter: {draft}")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.exit(1, f"A Qwen4 checkpoint conversion is running in {models}\n")
+        if bundle.exists() or bundle.is_symlink():
+            parser.exit(1, f"Output already exists: {bundle}\n")
+        with tempfile.TemporaryDirectory(prefix=".qwen4-stage-", dir=models) as temp:
+            staged = Path(temp) / BUNDLE_NAME
+            staged.mkdir()
+            staged_base, staged_draft = staged / BASE_NAME, staged / DRAFT_NAME
+            convert_base(source, staged_base)
+            split_mtp(str(source), str(staged_draft), model_type="qwen4_moe")
+            artifacts = {}
+            for path in (staged_base, staged_draft):
+                configs = [path / "config.json", *path.glob("*.safetensors.index.json")]
+                shards = sorted(path.glob("*.safetensors"))
+                if not shards:
+                    raise ValueError(f"No checkpoint tensors were published under {path.name}")
+                artifacts[path.name] = {
+                    "metadata_sha256": {
+                        file.name: hashlib.sha256(file.read_bytes()).hexdigest()
+                        for file in configs
+                    },
+                    "shard_bytes": {file.name: file.stat().st_size for file in shards},
+                }
+            write_json(staged / "manifest.json", {
+                "version": 1,
+                "source": str(source) if args.source else HF_MODEL,
+                "revision": source.name if source.parent.name == "snapshots" else args.revision,
+                "artifacts": artifacts,
+            })
+            staged.rename(bundle)
+    print(f"Base checkpoint: {bundle / BASE_NAME}\nMTP drafter: {bundle / DRAFT_NAME}")
 
 
 if __name__ == "__main__":

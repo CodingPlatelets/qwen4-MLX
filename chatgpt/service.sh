@@ -25,13 +25,24 @@ run = root / "run"
 job = {
     "Label": label,
     "ProgramArguments": ["/bin/zsh", str(root / "chatgpt/serve.sh")],
-    "EnvironmentVariables": {"QWEN4_PORT": os.environ.get("QWEN4_PORT", "18081")},
+    "EnvironmentVariables": {
+        "QWEN4_PORT": os.environ.get("QWEN4_PORT", "18081"),
+        "QWEN4_MODELS_DIR": str(Path(os.environ.get("QWEN4_MODELS_DIR", root.parent / "models")).expanduser().resolve()),
+        "QWEN4_MAX_KV_SIZE": os.environ.get("QWEN4_MAX_KV_SIZE", "1048576"),
+        "QWEN4_KV_QUANT_SCHEME": os.environ.get("QWEN4_KV_QUANT_SCHEME", "nvfp4"),
+        "QWEN4_QSA_INDEXER_KV_DTYPE": os.environ.get("QWEN4_QSA_INDEXER_KV_DTYPE", "fp8"),
+    },
     "StandardOutPath": str(run / "server.log"),
     "StandardErrorPath": str(run / "server.log"),
     "RunAtLoad": True,
 }
 for key in (
     "QWEN4_MAX_NUM_SEQS",
+    "QWEN4_PREFILL_STEP_SIZE",
+    "QWEN4_MIXED_PREFILL_STEP_SIZE",
+    "MLX_VLM_REQUEST_QUEUE_SIZE",
+    "MLX_VLM_ADMISSION_TIMEOUT",
+    "QWEN4_METAL_CAPTURE_TIMEOUT",
     "QWEN4_METAL_CAPTURE_PATH",
     "QWEN4_METAL_CAPTURE_TENANT",
     "QWEN4_MTP_SWEEP_TENANT",

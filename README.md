@@ -43,11 +43,40 @@ Provide a local PNG. The preparation script downloads the pinned Andarium README
 ./chatgpt/profile-baseline.sh
 ```
 
-The default output is a lightweight Instruments `.trace` and MTP metrics for the warm request. Use `--include-prefill` to record complete cold and warm requests, `--perfetto` to export a Perfetto archive, or `--gputrace` to produce an Xcode replay package with GPU buffers. [Serving and profiling guide](chatgpt/README.md)
+The default output is a lightweight Instruments `.trace` and MTP metrics for the warm decode request. Use `--include-prefill` to record one uncached request after a separate salted warmup, or `--perfetto` to export a Perfetto archive. See the profiling guide for the Xcode replay capture requirements. [Serving and profiling guide](chatgpt/README.md)
 
-### Standard-case benchmark
+### 128-token Project Analysis standard case
 
-Measured on December 7, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. The fixed Andarium case (`ISL = 43,975` tokens) uses the original screenshot and pinned README. One Qwen4-35B-A3B MXFP8 instance serves requests sequentially with `1,048,576` context, NVFP4 4-bit KV, FP8 pooled indexer, APC ON, MTP-3 ON, `MLX_GATED_DELTA_STAGED=1`, and `QWEN4_GDN_REPLAY=1` (100% coherent output verified: `'Kernarium\n\n1,2,3,4,5,6...'`). Each pair starts with a fresh cache tenant, repeats the same 43,975-token prompt, and generates 20 tokens per request; optimized request metrics are 3-pair means after one warm-up pair. Run `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` to measure one untraced pair. [Published baseline](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
+The Andarium Project Architecture Analysis & Technical Interpretation case sends the original screenshot (`2048×2048`) and pinned README (`43,984` prompt tokens). It asks the model to explain the screenshot project's relationship to Andarium and analyze its architecture, execution workflow, and engineering trade-offs. Each run of `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` sends **1 salted warmup** (pixel LSB flip + text salt + fresh warmup tenant) followed by **1 normal uncached 128-token request** (`cached_tokens == 0`, `vision_cache_hits == 0`, greedy decoding with reasoning disabled), verifying the fixture and output SHA-256 digests (`7e2f0b1bdd74e47883be210d41caad4f53285980f0c33385f7f59aed16c8f59e`), completion length, and actual MTP-3 acceptance. Pass `--include-apc-warm` to also measure a follow-up APC-warm request, `--print-output` to inspect the generated text, or `--skip-output-digest-check` to report digests without enforcing the pin.
+
+Measured on Apple M5 Ultra (96 GB unified memory) on the Round 4 post-tuning build (`uint4` vectorized Metal NAX kernels + QSA NVFP4 prefill/decode tuning + `GDNReplay` `DEFAULT_WINDOW = 32` with zero non-flush `B1` prefix copy):
+
+| Metric | Round 2 baseline | Round 3 optimized | Round 4 untraced (post-tuning) | Round 4 `xctrace` (`--include-prefill`) |
+| --- | ---: | ---: | ---: | ---: |
+| Uncached prefill (`43,984` tok) | 6,763.65 ms / 6,503.1 tok/s | 6,328.00 ms / 6,950.8 tok/s | **5,604.21–5,640.64 ms / 7,797.7–7,848.4 tok/s** | 5,685.44 ms / 7,736.3 tok/s |
+| Uncached TTFT | 7.247 s | 6.719 s | **6.165–6.170 s** | 6.496 s |
+| Decode / TPOT (`128` tok) | 84.22 / 84.89 tok/s · 11.87 ms | 87.03 / 87.73 tok/s · 11.48 ms | **90.35–92.49 / 91.06–93.22 tok/s · 10.81–11.06 ms** | 64.60 / 65.11 tok/s · 15.48 ms (traced) |
+| End-to-end request wall | — | — | **7.538–7.576 s** (`16.90–16.98 tok/s`) | 8.462 s (`15.13 tok/s`) |
+| MTP-3 acceptance on technical prose | 64/163 (39.26%), 63 rounds | 65/160 (40.62%), 62 rounds | **70/153 (45.75%) over 57 rounds** | **70/153 (45.75%) over 57 rounds** |
+| Prefill GPU-span util / bubble | — | — | — | **96.80% util / 3.20% bubble** (`5,872.97 / 6,067.09 ms`) |
+| Prefill command buffers (`xctrace`) | — | — | — | **293** (`304` encoders; down from `21,185` -> `~290`, `-98.6%`) |
+
+TTFT measures submission to the first text output. TPOT divides the first-to-last text interval by 127. The paired decode rates use 127 and 128 tokens over that interval, respectively. On the full digest-checked untraced run, prefill completed in **5,640.64 ms** (`7,797.69 tok/s`), TTFT was **6.165 s**, TPOT was **10.81 ms** (`92.49 / 93.22 tok/s`), and total wall time was **7.538 s** (`5,604.21 ms` / `7,848.39 tok/s` on the initial `--skip-output-digest-check` run). In the `--include-prefill` Instruments capture, client TTFT GPU utilization was **90.41%** (`95.80%` over server prefill), and GPU-span bubble remained **`3.20%` (`< 5%`)**.
+
+Compared with the Round 2 baseline, uncached prefill throughput rose **+20.7%** (from `6,503.1` to `7,848.4 tok/s`), TTFT fell **-14.9%** (`7.247 -> 6.165 s`), and TPOT dropped **-8.9%** (`11.87 -> 10.81 ms`). Compared with the historical 20-token counting case (`5,672 tok/s` / `7,753.7 ms`, `8.266 s` TTFT), uncached prefill throughput is **+38.4%** higher (`7,848.4 tok/s`).
+
+| Kernel or pipeline measurement | Before | Round 3 | Round 4 (post-tuning) |
+| --- | ---: | ---: | ---: |
+| QSA NVFP4 prefill MFU (`T=2048–4096`) | 15.5%–20.2% MFU | 42.5%–46.2% MFU | **62.4%–67.3% MFU** |
+| Grouped MoE MXFP8 GEMM MFU (combined fused) | — | 73.4% BF16 NAX GEMM MFU | **84.9%–90.3% MFU (combined fused 88.3%–89.2%)** |
+| MTP `GDNReplay` (`B0 + B1` ReplaySSM) | `423 µs` legacy | `351 / 365 µs` (`L=16`) | **`DEFAULT_WINDOW = 32`, zero non-flush `B1` prefix copy** |
+| 38-layer MoE unsort and weighted-sum epilogue | 26.19 ms | **5.86 ms (−77.6%)** | **5.86 ms (−77.6%)** |
+| 48-layer, four-stream HC, `T=4096` / `T=4` | 114.73 ms / 4.91 ms | **96.55 ms / 3.27 ms** | **96.55 ms / 3.27 ms** |
+| ImageIO and fused Metal bicubic/patchify | 56.56 ms | **12.87 ms cold / 0.30 ms warm** | **12.87 ms cold / 0.30 ms warm** |
+
+#### Historical 20-token counting benchmark
+
+Measured on December 7, 2026, on an Apple M5 Ultra with 96 GB of memory and macOS 27.2.1. This earlier Andarium case used the same screenshot and pinned README with a counting instruction (`ISL = 43,975` tokens). One Qwen4-35B-A3B MXFP8 instance served each pair sequentially. The optimized configuration used `1,048,576` context, NVFP4 4-bit KV, an FP8 pooled indexer, APC, MTP-3, `MLX_GATED_DELTA_STAGED=1`, and `QWEN4_GDN_REPLAY=1`. Each pair used a fresh cache tenant, repeated the prompt, and generated 20 tokens per request. Optimized request metrics are 3-pair means after one warm-up pair. [Published baseline](https://github.com/CodingPlatelets/qwen4-MLX/commit/11bbcfa13d7a306a2f65a453ef3311df24d59300)
 
 | Metric | Before · BF16 KV, 393K limit | After · Staged NAX + ReplaySSM, NVFP4 KV, FP8 index, 1M limit |
 | --- | ---: | ---: |
@@ -62,7 +91,7 @@ Measured on December 7, 2026, on an Apple M5 Ultra with 96 GB of memory and macO
 | MTP acceptance | 10/11 over 9 rounds | 10/11 over 9 rounds |
 | Resident KV + state (44K) / Main KV (1M) | 1.11 GB / 21.47 GB | **0.45 GB** (450.7 MB) / **6.04 GB** (3.56× compression) |
 
-TTFT runs from request submission to the first text output. TPOT divides the interval from first to last text output by 19. Instruments GPU utilization and bubble come from `baseline-20261207-041319` and `decode-timeline-20261207-041250` using the union of active GPU compute intervals.
+Historical TPOT divides the interval from first to last text output by 19. Instruments GPU utilization and bubble come from `baseline-20261207-041319` and `decode-timeline-20261207-041250` using the union of active GPU compute intervals.
 
 #### Engineering milestones & ReplaySSM A/B
 

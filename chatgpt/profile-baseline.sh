@@ -4,10 +4,10 @@ unsetopt BG_NICE
 
 script_name="${0:t}"
 usage() {
-  print -r -- "Usage: $script_name [--include-prefill] [--perfetto] [output-dir]"
+  print -r -- "Usage: $script_name [--include-prefill|--decode-only] [--perfetto] [output-dir]"
   print -r -- "       $script_name --gputrace [output-dir]"
-  print -r -- "  Default            Record a lightweight Instruments trace of the warm request."
-  print -r -- "  --include-prefill  Record the cold and warm requests in Instruments."
+  print -r -- "  --decode-only      Record a lightweight Instruments trace of an APC-warm request (default)."
+  print -r -- "  --include-prefill  Record one uncached prefill and decode after a separate salted warmup."
   print -r -- "  --perfetto         Also export the Instruments recording as a .tar.gz archive."
   print -r -- "  --gputrace         Capture decode tokens 11–20 with GPU buffers for Xcode replay."
 }
@@ -66,25 +66,29 @@ if metrics["summary"]["in_flight"] or metrics["server"]["request_queue_depth"]:
 print(metrics["summary"]["requests_started"])
 PY
 }
-before=$(request_count)
+request_count >/dev/null
 mkdir -- "$output"
+recording_args=(180s)
+benchmark_args=(--base-url "$base" --no-warmup)
+if (( include_prefill )); then
+  "$python" "$project/chatgpt/benchmark.py" --base-url "$base" --warmup-only > "$output/warmup.json"
+else
+  tenant="qwen4-decode-$(uuidgen)"
+  "$python" "$project/chatgpt/benchmark.py" --base-url "$base" \
+    --tenant "$tenant" --no-warmup > /dev/null
+  benchmark_args+=(--tenant "$tenant" --include-apc-warm --phase warm)
+  recording_args=(30s 5s)
+fi
+
 if ! (setopt noclobber; : > "$steps"); then
   print -u2 "MTP profiling is already active at $steps"
   exit 1
 fi
 recorder=""
+steps_active=1
 trap 'if [[ -n "$recorder" ]]; then kill -INT "$recorder" 2>/dev/null || true; fi
-      if [[ -f "$steps" ]]; then mv -- "$steps" "$output/mtp-steps.jsonl"; fi' EXIT
-
-recording_args=(180s)
-benchmark_args=(--base-url "$base")
-if (( ! include_prefill )); then
-  tenant="qwen4-decode-$(uuidgen)"
-  "$python" "$project/chatgpt/benchmark.py" --base-url "$base" \
-    --tenant "$tenant" --phase cold > /dev/null
-  benchmark_args+=(--tenant "$tenant" --phase warm)
-  recording_args=(30s 5s)
-fi
+      if (( steps_active )) && [[ -f "$steps" ]]; then mv -- "$steps" "$output/mtp-steps.jsonl"; fi' EXIT
+before=$(request_count)
 
 QWEN4_TRACE_OUTPUT="$output/baseline.trace" \
   "$project/chatgpt/profile-metal.sh" "${recording_args[@]}" > "$output/xctrace.log" 2>&1 &
@@ -100,8 +104,9 @@ sleep 1
 "$python" "$project/chatgpt/benchmark.py" "${benchmark_args[@]}" > "$output/benchmark.json"
 test -s "$steps"
 mv -- "$steps" "$output/mtp-steps.jsonl"
+steps_active=0
 after=$(request_count)
-if (( after - before != 2 )); then
+if (( after - before != 1 )); then
   print -u2 "Another request overlapped the benchmark. The captured timing is not an isolated baseline."
   exit 1
 fi

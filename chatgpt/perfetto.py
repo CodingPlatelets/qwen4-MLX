@@ -11,10 +11,12 @@ from pathlib import Path
 from timeline import (
     TRACKS,
     benchmark_phases,
+    decode_phase,
+    decode_steps,
     decode_summary,
     load_tracks,
+    prefill_summary,
     trace_info,
-    warm_decode_steps,
 )
 
 
@@ -78,7 +80,7 @@ def main():
     parser.add_argument("--benchmark", required=True, type=Path)
     parser.add_argument("--steps", required=True, type=Path)
     parser.add_argument("--output", type=Path, help="write a compressed Perfetto .tar.gz archive")
-    parser.add_argument("--summary-output", type=Path, help="write the MTP decode metrics JSON")
+    parser.add_argument("--summary-output", type=Path, help="write the prefill and MTP decode metrics JSON")
     args = parser.parse_args()
     if args.output is None and args.summary_output is None:
         parser.error("choose --summary-output, --output, or both")
@@ -91,20 +93,27 @@ def main():
         parser.error("the Instruments trace is missing one or more required Metal tracks")
     phases = benchmark_phases(args.benchmark, start)
     if any(times[0] < 0 or times[-1] > duration for _, _, times in phases):
-        parser.error("the Instruments trace does not cover both benchmark requests")
-    steps = warm_decode_steps(args.steps, start, phases)
+        parser.error("the Instruments trace does not cover the measured benchmark requests")
+    steps = decode_steps(args.steps, start, phases)
     covered = {token for first, last, _ in steps for token in range(max(11, first), min(20, last) + 1)}
     if covered != set(range(11, 21)) or len(steps) < 2:
         parser.error("the MTP records do not cover generated tokens 11–20 across multiple steps")
-    summary = decode_summary(steps, [[span[:2] for span in track] for track in tracks])
+    decode_metrics = decode_summary(steps, [[span[:2] for span in track] for track in tracks])
+    label, result, _ = decode_phase(phases)
+    if result.get("request_id") is not None:
+        decode_metrics["request_id"] = result["request_id"]
     if args.summary_output is not None:
+        summary = dict(decode_metrics)
+        prefill = prefill_summary(phases, tracks, start)
+        if prefill is not None:
+            summary["prefill_summary"] = prefill
         args.summary_output.write_text(json.dumps(summary, indent=2) + "\n")
     if args.output is None:
         return
 
     out = TraceEvents(pid)
     requests = out.track("01  Requests and TTFT")
-    decode = out.track("02  Warm MTP steps · tokens 11–20")
+    decode = out.track(f"02  {label} MTP steps · tokens 11–20")
     host = out.track("03  MTP host scheduling and acceptance")
     for label, result, (begin, first, finish) in phases:
         out.span(requests, "Request", f"{label} · before first token", begin, first, result)
@@ -113,7 +122,7 @@ def main():
     for first_token, last_token, (begin, verify, submit, finish) in steps:
         name = f"MTP step · tokens {first_token}–{last_token}"
         out.span(decode, "MTP", name, begin, finish,
-                 {"first_token": first_token, "last_token": last_token, **summary})
+                 {"first_token": first_token, "last_token": last_token, **decode_metrics})
         out.span(host, "Host scheduling", "Build draft", begin, verify)
         out.span(host, "Host scheduling", "Verify graph and async submit", verify, submit)
         out.span(host, "Host scheduling", "Acceptance and cache commit", submit, finish)

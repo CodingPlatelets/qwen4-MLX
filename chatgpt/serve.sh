@@ -2,7 +2,11 @@
 set -euo pipefail
 
 project="${0:A:h:h}"
-models="${project:h}/models"
+models="${QWEN4_MODELS_DIR:-${project:h}/models}"
+models="${models:A}"
+if [[ -f "$models/qwen4-checkpoint/manifest.json" ]]; then
+  models="$models/qwen4-checkpoint"
+fi
 python="$project/mlx-vlm/.venv/bin/python"
 model_id=qwen4-35b-a3b
 draft_model="$models/qwen4-35b-a3b-mtp"
@@ -30,10 +34,14 @@ elif [[ -n "${QWEN4_MTP_SWEEP_TENANT:-}" ]]; then
   server=("$project/chatgpt/benchmark-mtp-sweep.py" --serve)
 fi
 
-kv_args=(--qsa-indexer-kv-dtype "${QWEN4_QSA_INDEXER_KV_DTYPE:-fp8}")
-if [[ "${QWEN4_KV_QUANT_SCHEME:-nvfp4}" != "none" ]]; then
-  kv_args+=(--kv-quant-scheme "${QWEN4_KV_QUANT_SCHEME:-nvfp4}")
+kv_scheme="${QWEN4_KV_QUANT_SCHEME:-nvfp4}"
+if [[ "$kv_scheme" == none ]]; then
+  kv_scheme=uniform
 fi
+kv_args=(
+  --kv-quant-scheme "$kv_scheme"
+  --qsa-indexer-kv-dtype "${QWEN4_QSA_INDEXER_KV_DTYPE:-fp8}"
+)
 
 # MLX-VLM exposes the --model argument as the public model ID.
 cd -- "$models"
@@ -42,4 +50,5 @@ exec "$python" "${server[@]}" \
   --draft-model "$draft_model" --draft-kind mtp \
   "${kv_args[@]}" \
   --max-kv-size "${QWEN4_MAX_KV_SIZE:-1048576}" --max-tokens 16384 \
-  --prefill-step-size 2048 --max-num-seqs "${QWEN4_MAX_NUM_SEQS:-2}"
+  --prefill-step-size "${QWEN4_PREFILL_STEP_SIZE:-4096}" \
+  --max-num-seqs "${QWEN4_MAX_NUM_SEQS:-2}" "$@"

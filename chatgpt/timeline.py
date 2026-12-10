@@ -75,7 +75,7 @@ def read_intervals(path, schema_name, pid, with_details=False):
             ):
                 start = int(get("start")) / 1e9
                 duration = int(get("duration")) / 1e9
-                if duration > 0:
+                if duration > 0 or (duration == 0 and not gpu):
                     intervals.append((start, start + duration, details) if with_details
                                      else (start, start + duration))
             element.clear()
@@ -123,30 +123,110 @@ def benchmark_phases(path, trace_start):
             "request_started_unix_s", "first_token_unix_s", "request_finished_unix_s",
         )))
         for label, result in runs.items()
+        if label.lower() in {"uncached", "request", "cold", "warm"}
     ]
 
 
-def warm_decode_steps(path, trace_start, phases):
-    warm = next((phase for phase in phases if phase[0] == "Warm"), None)
-    if warm is None:
-        raise ValueError("MTP steps require a warm request with benchmark timestamps")
-    request_start, _, request_end = warm[2]
+def uncached_phase(phases):
+    return next((phase for phase in phases if phase[0] in {"Uncached", "Request", "Cold"}), None)
+
+
+def decode_phase(phases):
+    return next((phase for phase in phases if phase[0] == "Warm"), None) or uncached_phase(phases)
+
+
+def decode_steps(path, trace_start, phases):
+    phase = decode_phase(phases)
+    if phase is None:
+        raise ValueError("MTP steps require a measured request with benchmark timestamps")
+    request_start, _, request_end = phase[2]
     origin_ns = round(trace_start.timestamp() * 1e9)
+    request_id = phase[1].get("request_id")
+    events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    id_match = bool(request_id and any(event.get("request_id") == request_id for event in events))
     steps = []
-    for line in path.read_text().splitlines():
-        if not line.strip():
+    for event in events:
+        event_id = event.get("request_id")
+        if request_id and (id_match or event_id) and event_id != request_id:
             continue
-        event = json.loads(line)
         first, last = event["first_token"], event["last_token"]
         times = tuple((event[key] - origin_ns) / 1e9 for key in (
             "started_unix_ns", "verified_unix_ns", "submitted_unix_ns", "finished_unix_ns",
         ))
         started, _, _, finished = times
-        if first <= 20 and last >= 11 and request_start <= started <= finished <= request_end:
+        in_request = id_match or request_start <= started <= finished <= request_end
+        if first <= 20 and last >= 11 and in_request:
             if tuple(sorted(times)) != times:
                 raise ValueError(f"MTP timestamps are out of order for tokens {first}–{last}")
             steps.append((first, last, times))
     return sorted(steps, key=lambda step: step[2][0])
+
+
+def prefill_summary(phases, tracks, trace_start):
+    phase = uncached_phase(phases)
+    if phase is None:
+        return None
+    _, result, (client_start, client_first, _) = phase
+    origin = trace_start.timestamp()
+    server_gpu_start = result.get("prefill_gpu_started_unix_s")
+    server_finished = result.get("prefill_finished_unix_s")
+    server_start = None if server_gpu_start is None else server_gpu_start - origin
+    prefill_end = client_first if server_finished is None else server_finished - origin
+    if client_first <= client_start or not client_start < prefill_end <= client_first + 0.05:
+        return None
+
+    def gpu_intervals(begin, finish):
+        return merge_overlaps(
+            (max(a, begin), min(b, finish)) for a, b, *_ in tracks[0]
+            if a < finish and b > begin
+        )
+
+    gpu = gpu_intervals(client_start, prefill_end)
+    if not gpu:
+        return None
+    first_gpu, last_gpu = gpu[0][0], gpu[-1][1]
+    active = sum(b - a for a, b in gpu)
+    client_active = sum(max(0, min(b, client_first) - a) for a, b in gpu)
+    span = last_gpu - first_gpu
+    gaps = sorted(
+        ((next_start - end, end, next_start)
+         for (_, end), (next_start, _) in zip(gpu, gpu[1:])),
+        reverse=True,
+    )
+
+    def count(track):
+        # Include CPU encoding which was underway at the window boundary as
+        # well as point events, such as instantaneous command submissions.
+        return sum(a < prefill_end and b >= client_start for a, b, *_ in track)
+
+    summary = {
+        "request_id": result.get("request_id"),
+        "first_prefill_gpu_start_s": round(first_gpu, 6),
+        "last_prefill_gpu_end_s": round(last_gpu, 6),
+        "gpu_active_ms": round(active * 1000, 3),
+        "gpu_span_ms": round(span * 1000, 3),
+        "gpu_span_utilization_pct": round(100 * active / span, 3),
+        "gpu_span_bubble_pct": round(100 * (1 - active / span), 3),
+        "client_ttft_ms": round((client_first - client_start) * 1000, 3),
+        "client_ttft_utilization_pct": round(
+            100 * client_active / (client_first - client_start), 3
+        ),
+        "encoder_count": count(tracks[1]),
+        "command_buffer_count": count(tracks[2]),
+        "top_inter_interval_gaps": [
+            {"start_s": round(a, 6), "end_s": round(b, 6), "duration_ms": round(gap * 1000, 3)}
+            for gap, a, b in gaps[:10]
+        ],
+    }
+    if server_finished is not None and server_start is not None and client_start <= server_start < prefill_end:
+        server_span = prefill_end - server_start
+        server_active = sum(b - a for a, b in gpu_intervals(server_start, prefill_end))
+        summary.update(
+            server_prefill_ms=round(server_span * 1000, 3),
+            server_prefill_utilization_pct=round(100 * server_active / server_span, 3),
+            server_prefill_bubble_pct=round(100 * (1 - server_active / server_span), 3),
+        )
+    return summary
 
 
 def decode_summary(steps, tracks):
@@ -188,7 +268,7 @@ def render(trace, output, start, duration, pid, tracks, phases, window=None, ste
     def x(time):
         return round(left + min(span, max(0.0, time - visible_start)) * width / span)
 
-    heading = "Qwen4 · Warm decode tokens 11-20" if steps else "Qwen4 · Metal System Trace"
+    heading = f"Qwen4 · {phases[0][0]} decode tokens 11-20" if steps else "Qwen4 · Metal System Trace"
     draw.text((34, 23), heading, fill=ink, font=title)
     draw.text((35, 70), f"{trace.name}   |   PID {pid}   |   {start.isoformat(timespec='seconds')}   |   {duration:.2f} s", fill=muted, font=body)
     if steps:
@@ -252,14 +332,16 @@ def main():
     parser.add_argument("--trace", type=Path, required=True)
     parser.add_argument("--benchmark", type=Path, help="benchmark.py JSON for aligning request phases")
     parser.add_argument("--output", type=Path, required=True, help="output PNG path")
-    parser.add_argument("--steps", type=Path, help="server MTP step JSONL for a warm decode zoom")
+    parser.add_argument("--steps", type=Path, help="server MTP step JSONL for a decode zoom")
     parser.add_argument("--zoom-output", type=Path, help="output PNG path for the optional decode zoom")
-    parser.add_argument("--summary-output", type=Path, help="output JSON path for decode-step intervals and overlap")
+    parser.add_argument("--summary-output", type=Path, help="output JSON path for prefill and optional decode metrics")
     parser.add_argument("--run", type=int, default=1)
     parser.add_argument("--pid", type=int, help="override the trace's attached process")
     args = parser.parse_args()
-    if (args.steps and not args.benchmark) or ((args.zoom_output or args.summary_output) and not args.steps):
-        parser.error("--steps requires --benchmark; decode outputs require --steps")
+    if (args.steps or args.summary_output) and not args.benchmark:
+        parser.error("--steps and --summary-output require --benchmark")
+    if args.zoom_output and not args.steps:
+        parser.error("--zoom-output requires --steps")
 
     start, duration, pid = trace_info(args.trace, args.run, args.pid)
     tracks = load_tracks(args.trace, args.run, pid)
@@ -271,27 +353,31 @@ def main():
         workload = (max(0, min(times[0] for _, _, times in phases) - 0.5),
                     min(duration, max(times[-1] for _, _, times in phases) + 0.5))
         if any(times[0] < 0 or times[-1] > duration for _, _, times in phases):
-            parser.error("trace does not cover both benchmark requests")
+            parser.error("trace does not cover the measured benchmark requests")
     render(args.trace, args.output, start, duration, pid, tracks, phases, workload)
     print(f"{args.output} | pid={pid} | compute={len(tracks[0])} encode={len(tracks[1])} submit={len(tracks[2])}")
+    summary = {}
+    prefill = prefill_summary(phases, tracks, start)
+    if prefill is not None:
+        summary["prefill_summary"] = prefill
     if args.steps:
-        steps = warm_decode_steps(args.steps, start, phases)
+        steps = decode_steps(args.steps, start, phases)
         covered = {token for first, last, _ in steps for token in range(max(11, first), min(20, last) + 1)}
         if covered != set(range(11, 21)):
-            parser.error(f"warm decode is missing MTP steps for tokens {sorted(set(range(11, 21)) - covered)}")
+            parser.error(f"decode is missing MTP steps for tokens {sorted(set(range(11, 21)) - covered)}")
         if len(steps) < 2:
             parser.error("the sample needs at least two decode steps")
         first, last = steps[0][2][0], max(step[2][-1] for step in steps)
         if first < 0 or last > duration or last <= first:
-            parser.error("trace does not cover the full warm decode step window")
+            parser.error("trace does not cover the full decode step window")
         pad = (last - first) * 0.05
         window = max(0, first - pad), min(duration, last + pad)
         zoom = args.zoom_output or args.output.with_stem(args.output.stem + ".decode")
-        warm = [phase for phase in phases if phase[0] == "Warm"]
-        render(args.trace, zoom, start, duration, pid, tracks, warm, window, steps)
-        if args.summary_output:
-            args.summary_output.write_text(json.dumps(decode_summary(steps, tracks), indent=2) + "\n")
+        render(args.trace, zoom, start, duration, pid, tracks, [decode_phase(phases)], window, steps)
+        summary.update(decode_summary(steps, tracks))
         print(f"{zoom} | MTP steps={len(steps)} | trace seconds={window[0]:.6f}–{window[1]:.6f}")
+    if args.summary_output:
+        args.summary_output.write_text(json.dumps(summary, indent=2) + "\n")
 
 
 if __name__ == "__main__":

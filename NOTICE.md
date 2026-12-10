@@ -4,8 +4,8 @@ The original tools and local changes are released under the [MIT License](LICENS
 
 | Component | Upstream revision | License and copyright |
 | --- | --- | --- |
-| MLX | [`cfc675e9`](https://github.com/ml-explore/mlx/tree/cfc675e9e59cb6ee29a647cf8fe87ef844eff879) | [MIT](licenses/MLX-MIT.txt), Copyright © 2023 Apple Inc. The [Qwen4 fork](https://github.com/CodingPlatelets/mlx/tree/7cd9267d06d34112fffd919834014bcc71b1e428) uses the bundled CMake dependencies for Apple builds. |
-| MLX-VLM | [`d3effe6d`](https://github.com/Neywa-Labs/mlx-vlm/tree/d3effe6db7dbb16747529738b985709da36b864f) | [MIT](licenses/MLX-VLM-MIT.txt), Copyright © 2025 Prince Canuma. The [Qwen4 fork](https://github.com/CodingPlatelets/mlx-vlm/tree/c73e9ad344a9b3e13f599ce5f19f64076e3ff9a7) carries the Qwen4 MTP and decode fusion changes. |
+| MLX | [`cfc675e9`](https://github.com/ml-explore/mlx/tree/cfc675e9e59cb6ee29a647cf8fe87ef844eff879) | [MIT](licenses/MLX-MIT.txt), Copyright © 2023 Apple Inc. The [Qwen4 fork](https://github.com/CodingPlatelets/mlx/tree/6e7c938c75b4c79b8172d667989a67a87480c0d0) uses the bundled CMake dependencies for Apple builds. |
+| MLX-VLM | [`d3effe6d`](https://github.com/Neywa-Labs/mlx-vlm/tree/d3effe6db7dbb16747529738b985709da36b864f) | [MIT](licenses/MLX-VLM-MIT.txt), Copyright © 2025 Prince Canuma. The [Qwen4 fork](https://github.com/CodingPlatelets/mlx-vlm/tree/258bf2ef66e855af01ade3ab78088d6fedabcdec) carries the Qwen4 MTP and decode fusion changes. |
 | Apple metal-cpp | [macOS 26 source archive](https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip) | [Apache-2.0](third_party/metal_cpp/LICENSE.txt) |
 | nlohmann/json | [v3.11.3](https://github.com/nlohmann/json/releases/tag/v3.11.3) | [MIT](third_party/json/LICENSE.MIT) |
 | fmt | [12.1.0](https://github.com/fmtlib/fmt/tree/407c905e45ad75fc29bf0f9bb7c5c2fd3475976f) | [MIT with exception](third_party/fmt/LICENSE) |
