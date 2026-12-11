@@ -15,7 +15,7 @@ from uuid import uuid4
 
 CASE_DIRECTORY = Path(__file__).resolve().parent / "cases" / "andarium"
 FIXED_OUTPUT_TOKENS = 128
-ANDARIUM_OUTPUT_SHA256 = "7e2f0b1bdd74e47883be210d41caad4f53285980f0c33385f7f59aed16c8f59e"
+ANDARIUM_OUTPUT_SHA256 = "bece3c8209acdc013cbd88a3d7b0f61c26507313518c9c3ece414892534853f7"
 
 
 def positive_int(value):
@@ -73,7 +73,7 @@ def salted_content(content, salt):
 
 def stream_completion(
     url, model, content, output_tokens, tenant, timeout, *,
-    decode_stats=False, print_output=False, bypass_vision_cache=False,
+    decode_stats=False, print_output=False, bypass_vision_cache=False, bypass_apc_cache=False,
 ):
     payload = {
         "model": model,
@@ -91,6 +91,8 @@ def stream_completion(
     }
     if bypass_vision_cache:
         headers["X-Vision-Cache"] = "bypass"
+    if bypass_apc_cache:
+        headers["X-APC-Cache"] = "bypass"
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode(),
@@ -184,8 +186,8 @@ def main():
     warmup = parser.add_mutually_exclusive_group()
     warmup.add_argument("--warmup-only", action="store_true", help="send only the salted warmup")
     warmup.add_argument("--no-warmup", action="store_true", help="skip the salted warmup")
-    parser.add_argument("--warmup-max-tokens", type=positive_int, default=16,
-                        help="output budget for the salted warmup (default: 16)")
+    parser.add_argument("--warmup-max-tokens", type=positive_int, default=48,
+                        help="output budget for the salted warmup (default: 48)")
     parser.add_argument("--include-apc-warm", action="store_true",
                         help="also measure a request reusing the uncached request's APC prefix")
     parser.add_argument("--phase", choices=("warm",),
@@ -242,6 +244,7 @@ def main():
             reports["warmup"] = stream_completion(
                 url, args.model, salted_content(prompt, salt), args.warmup_max_tokens,
                 f"qwen4-warmup-{salt}", args.timeout, print_output=args.print_output,
+                bypass_apc_cache=True,
             )
         if not args.warmup_only and args.phase is None:
             reports["uncached"] = stream_completion(

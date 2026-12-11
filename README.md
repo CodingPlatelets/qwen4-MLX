@@ -47,32 +47,32 @@ The default output is a lightweight Instruments `.trace` and MTP metrics for the
 
 ### 128-token Project Analysis standard case
 
-The Andarium Project Architecture Analysis & Technical Interpretation case sends the original screenshot (`2048×2048`) and pinned README (`43,984` prompt tokens). It asks the model to explain the screenshot project's relationship to Andarium and analyze its architecture, execution workflow, and engineering trade-offs. Each run of `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` sends **1 salted warmup** (pixel LSB flip + text salt + fresh warmup tenant) followed by **1 normal uncached 128-token request** (`cached_tokens == 0`, `vision_cache_hits == 0`, greedy decoding with reasoning disabled), verifying the fixture and output SHA-256 digests (`7e2f0b1bdd74e47883be210d41caad4f53285980f0c33385f7f59aed16c8f59e`), completion length, and actual MTP-3 acceptance. Pass `--include-apc-warm` to also measure a follow-up APC-warm request, `--print-output` to inspect the generated text, or `--skip-output-digest-check` to report digests without enforcing the pin.
+The Andarium Project Architecture Analysis & Technical Interpretation case sends the original screenshot (`2048×2048`) and pinned README (`43,984` prompt tokens). It asks the model to explain the screenshot project's relationship to Andarium and analyze its architecture, execution workflow, and engineering trade-offs. Each run of `./chatgpt/.venv/bin/python chatgpt/benchmark.py --require-mtp` sends **1 salted warmup** (pixel LSB flip + text salt + fresh warmup tenant) followed by **1 normal uncached 128-token request** (`cached_tokens == 0`, `vision_cache_hits == 0`, greedy decoding with reasoning disabled), verifying the fixture and output SHA-256 digests (`bece3c8209acdc013cbd88a3d7b0f61c26507313518c9c3ece414892534853f7`), completion length, and actual MTP-3 acceptance. Pass `--include-apc-warm` to also measure a follow-up APC-warm request, `--print-output` to inspect the generated text, or `--skip-output-digest-check` to report digests without enforcing the pin.
 
-Measured on Apple M5 Ultra (96 GB unified memory) on the Round 4 post-tuning build (`uint4` vectorized Metal NAX kernels + QSA NVFP4 prefill/decode tuning + `GDNReplay` `DEFAULT_WINDOW = 32` with zero non-flush `B1` prefix copy):
+Measured on Apple M5 Ultra (96 GB unified memory) on the Round 5 build (GDN `C=16` staged pipeline, ViT unpadded `BD=80` NAX attention, MXFP8 `uint4` multi-route decode QMV, 4-stream HC NAX/SIMD fusion, zero-net-RAM packed BF16 projections, `GDNReplay` `T=1..4` with native 16-way sequential split-K verify parity, QSA fused NVFP4 short pack + FP8 indexer + `10/10` in-place donation, and APC tail checkpoint pruning & async clone):
 
-| Metric | Round 2 baseline | Round 3 optimized | Round 4 untraced (post-tuning) | Round 4 `xctrace` (`--include-prefill`) |
+| Metric | Round 2 baseline | Round 4 untraced | Round 5 untraced (`serve.sh`) | Round 5 `xctrace` (`--include-prefill`) |
 | --- | ---: | ---: | ---: | ---: |
-| Uncached prefill (`43,984` tok) | 6,763.65 ms / 6,503.1 tok/s | 6,328.00 ms / 6,950.8 tok/s | **5,604.21–5,640.64 ms / 7,797.7–7,848.4 tok/s** | 5,685.44 ms / 7,736.3 tok/s |
-| Uncached TTFT | 7.247 s | 6.719 s | **6.165–6.170 s** | 6.496 s |
-| Decode / TPOT (`128` tok) | 84.22 / 84.89 tok/s · 11.87 ms | 87.03 / 87.73 tok/s · 11.48 ms | **90.35–92.49 / 91.06–93.22 tok/s · 10.81–11.06 ms** | 64.60 / 65.11 tok/s · 15.48 ms (traced) |
-| End-to-end request wall | — | — | **7.538–7.576 s** (`16.90–16.98 tok/s`) | 8.462 s (`15.13 tok/s`) |
-| MTP-3 acceptance on technical prose | 64/163 (39.26%), 63 rounds | 65/160 (40.62%), 62 rounds | **70/153 (45.75%) over 57 rounds** | **70/153 (45.75%) over 57 rounds** |
-| Prefill GPU-span util / bubble | — | — | — | **96.80% util / 3.20% bubble** (`5,872.97 / 6,067.09 ms`) |
-| Prefill command buffers (`xctrace`) | — | — | — | **293** (`304` encoders; down from `21,185` -> `~290`, `-98.6%`) |
+| Uncached prefill (`43,984` tok) | 6,763.65 ms / 6,503.1 tok/s | 5,604.21–5,640.64 ms / 7,797.7–7,848.4 tok/s | **5,149.05–5,160.04 ms / 8,524.0–8,542.2 tok/s** | 5,327.25 ms / 8,256.4 tok/s |
+| Uncached TTFT | 7.247 s | 6.165–6.170 s | **5.506–5.527 s** | 6.033 s |
+| Decode / TPOT (`128` tok) | 84.22 / 84.89 tok/s · 11.87 ms | 90.35–92.49 / 91.06–93.22 tok/s · 10.81–11.06 ms | **100.57–102.45 / 101.36–103.26 tok/s · 9.76–9.94 ms** | 86.78 / 87.47 tok/s · 11.52 ms (traced) |
+| APC warm (`43,983/43,984` hit) | — | — | **TTFT 0.179–0.216 s · prefill 16.56–16.94 ms · 103.26–103.48 / 104.07–104.29 tok/s (`9.66–9.68 ms`)** | — |
+| End-to-end request wall | — | 7.538–7.576 s (`16.90–16.98 tok/s`) | **6.767–6.779 s (`18.88–18.92 tok/s`)** · warm **1.406–1.446 s (`88.50–91.04 tok/s`)** | 7.497 s (`17.07 tok/s`) |
+| MTP-3 acceptance on technical prose | 64/163 (39.26%), 63 rounds | 70/153 (45.75%), 57 rounds | **69/152 (45.39%) over 58 rounds** | 64/151 (42.38%), 63 rounds (pre-split-K) |
+| Prefill GPU-span util / bubble | — | — | — | **97.13% util / 2.87% bubble** (`5,450.00 / 5,610.97 ms`) |
+| Prefill command buffers (`xctrace`) | — | — | — | **282** (`294` encoders; down from `21,185`, `-98.7%`) |
 
-TTFT measures submission to the first text output. TPOT divides the first-to-last text interval by 127. The paired decode rates use 127 and 128 tokens over that interval, respectively. On the full digest-checked untraced run, prefill completed in **5,640.64 ms** (`7,797.69 tok/s`), TTFT was **6.165 s**, TPOT was **10.81 ms** (`92.49 / 93.22 tok/s`), and total wall time was **7.538 s** (`5,604.21 ms` / `7,848.39 tok/s` on the initial `--skip-output-digest-check` run). In the `--include-prefill` Instruments capture, client TTFT GPU utilization was **90.41%** (`95.80%` over server prefill), and GPU-span bubble remained **`3.20%` (`< 5%`)**.
+TTFT measures submission to the first text output. TPOT divides the first-to-last text interval by 127. The paired decode rates use 127 and 128 tokens over that interval, respectively. On the verified Round 5 untraced runs (`--print-output` and `--include-apc-warm`), uncached prefill completed in **5,149.05–5,160.04 ms** (`8,524.0–8,542.2 tok/s`), TTFT was **5.506–5.527 s**, TPOT was **9.76–9.94 ms** (`100.57–102.45 / 101.36–103.26 tok/s`), and total wall time was **6.767–6.779 s**. On the follow-up APC-warm request (`43,983/43,984` cached), prefill took **16.56–16.94 ms**, TTFT dropped to **0.179–0.216 s**, TPOT was **9.66–9.68 ms** (`103.26–103.48 / 104.07–104.29 tok/s`), and total wall time was **1.406–1.446 s**. In the `--include-prefill` Instruments capture (`run/round5-single-prefill`), client TTFT GPU utilization was **90.33%** (`96.02%` over server prefill), and GPU-span bubble was **`2.87%` (`< 3%`)**.
 
-Compared with the Round 2 baseline, uncached prefill throughput rose **+20.7%** (from `6,503.1` to `7,848.4 tok/s`), TTFT fell **-14.9%** (`7.247 -> 6.165 s`), and TPOT dropped **-8.9%** (`11.87 -> 10.81 ms`). Compared with the historical 20-token counting case (`5,672 tok/s` / `7,753.7 ms`, `8.266 s` TTFT), uncached prefill throughput is **+38.4%** higher (`7,848.4 tok/s`).
+Compared with the Round 2 baseline, uncached prefill throughput rose **+31.4%** (from `6,503.1` to `8,542.2 tok/s`), TTFT fell **-24.0%** (`7.247 -> 5.506 s`), and TPOT dropped **-17.8%** (`11.87 -> 9.76 ms`). Compared with the historical 20-token counting case (`5,672 tok/s` / `7,753.7 ms`, `8.266 s` TTFT), uncached prefill throughput is **+50.6%** higher (`8,542.2 tok/s`).
 
-| Kernel or pipeline measurement | Before | Round 3 | Round 4 (post-tuning) |
+| Kernel or pipeline optimization | Before | Round 4 | Round 5 |
 | --- | ---: | ---: | ---: |
-| QSA NVFP4 prefill MFU (`T=2048–4096`) | 15.5%–20.2% MFU | 42.5%–46.2% MFU | **62.4%–67.3% MFU** |
-| Grouped MoE MXFP8 GEMM MFU (combined fused) | — | 73.4% BF16 NAX GEMM MFU | **84.9%–90.3% MFU (combined fused 88.3%–89.2%)** |
-| MTP `GDNReplay` (`B0 + B1` ReplaySSM) | `423 µs` legacy | `351 / 365 µs` (`L=16`) | **`DEFAULT_WINDOW = 32`, zero non-flush `B1` prefix copy** |
-| 38-layer MoE unsort and weighted-sum epilogue | 26.19 ms | **5.86 ms (−77.6%)** | **5.86 ms (−77.6%)** |
-| 48-layer, four-stream HC, `T=4096` / `T=4` | 114.73 ms / 4.91 ms | **96.55 ms / 3.27 ms** | **96.55 ms / 3.27 ms** |
-| ImageIO and fused Metal bicubic/patchify | 56.56 ms | **12.87 ms cold / 0.30 ms warm** | **12.87 ms cold / 0.30 ms warm** |
+| QSA NVFP4 prefill MFU (`T=2048–4096`) + short pack / donation | 15.5%–20.2% MFU | 62.4%–67.3% MFU | **Fused NVFP4 short pack + FP8 indexer + `10/10` in-place donation** |
+| Grouped MoE MXFP8 GEMM / decode QMV | 73.4% BF16 NAX GEMM MFU | 84.9%–90.3% MFU (88.3%–89.2% fused) | **MXFP8 `uint4` multi-route decode QMV + zero-net-RAM packed BF16** |
+| MTP `GDNReplay` (`B0 + B1` ReplaySSM) & GDN prefill | `423 µs` legacy | `DEFAULT_WINDOW = 32`, non-flush 0-copy | **GDN `C=16` staged pipeline; `GDNReplay` `T=1..4` + native split-K parity** |
+| ViT & 4-stream HC | `56.56 ms` ImageIO; `114.73 / 4.91 ms` HC | `12.87 / 0.30 ms` ImageIO; `96.55 / 3.27 ms` HC | **Unpadded `BD=80` NAX ViT attention; 4-stream HC NAX/SIMD fusion** |
+| 38-layer MoE unsort/weighted-sum & APC | 26.19 ms | 5.86 ms (−77.6%) | **APC tail checkpoint pruning & async clone (`0.179–0.216 s` warm TTFT)** |
 
 #### Historical 20-token counting benchmark
 
